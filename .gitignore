@@ -1,0 +1,17 @@
+# Local build and packaging outputs
+/build/
+/dist/
+/out/
+/gyro-build/
+/gyro-dist/
+/core/target/
+.vs/
+__pycache__/
+*.obj
+*.pdb
+*.exe
+*.dll
+*.zip
+*.log
+*.ini
+*.sqlite3

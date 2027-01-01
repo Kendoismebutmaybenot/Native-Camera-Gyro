@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <cmath>
+#include <numbers>
+#include <cstdint>
+#include "engine.hpp"
+namespace ncg {
+struct Turn {float right,up;};
+constexpr bool gate(uint8_t mode,bool world,bool aim,bool foot){
+    return world && (mode==1 || (mode==2 && aim) || (mode==3 && foot));
+}
+inline bool camera_ok(const gyro4all::EngineFrame& f) {
+    return f.in_game && f.view_id && !f.paused && !f.cursor && !f.no_camera;
+}
+// The source scales the native aim angle by the game's zoom factor, not the stick
+// response. Cyberpunk has a camera FOV plus an additional optical scope factor.
+// tan(currentFov/2)/tan(nativeFov/2) is the angular gain for equal screen travel.
+inline double zoom_scale(const gyro4all::EngineFrame& f) {
+    if (!f.zoom_fov) return 1.;
+    const double a=f.zoom_fov->current_vertical,b=f.zoom_fov->reference_vertical;
+    if (!(a>0 && a<179 && b>0 && b<179)) return 1.;
+    const double ratio=std::tan(a*std::numbers::pi/360)/std::tan(b*std::numbers::pi/360);
+    return std::isfinite(ratio) && ratio>=.02 && ratio<=2. ? ratio:1.;
+}
+inline bool apply(gyro4all::Engine& e,const gyro4all::EngineFrame& f,Turn d) {
+    if (!camera_ok(f) || !std::isfinite(d.right) || !std::isfinite(d.up) || (!d.right&&!d.up)) return false;
+    const double scale=zoom_scale(f)*(180/std::numbers::pi);
+    double yaw=d.right*scale, pitch=d.up*scale;
+    e.limit_turn(pitch,yaw);
+    return (yaw||pitch) && e.apply(pitch,yaw);
+}
+}

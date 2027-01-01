@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 local GameUI = require("GameUI")
 local file = "settings.ini"
-local modes = {"off", "always", "aiming", "on_foot"}
-local modeNames = {"Off", "Always", "Only while aiming", "Only while on foot"}
+local modes = {"off", "always", "aiming", "on_foot", "custom"}
+local modeNames = {"Off", "Always", "Only while aiming", "Only while on foot", "Custom"}
 local spaces = {"player","world","local_yaw","local_roll","local_yaw_roll","laser_pointer"}
 local spaceNames = {"Player","World","Local yaw","Local roll","Local yaw + roll","Laser pointer"}
-local cfg = {mode=4, space=1, sx=2.0, sy=2.0, deadzone=0.0, tighten=1.5, touch=true}
+local cfg = {mode=4, space=1, sx=2.0, sy=2.0, deadzone=0.0, tighten=1.5, touch=true, footAim=true, footFree=true, vehicleAim=false, vehicleFree=false}
 local ready, overlay, dirty, error_logged = false, false, false, false
 local status, message = 0, ""
 local nativeMenu, listener, calibrationBaseline, lastNativeConfig = false, nil, nil, nil
@@ -30,9 +30,16 @@ local function releaseListener()
     end
     calibrationBaseline,lastNativeConfig=nil,nil
 end
+local function boolText(value) return value and "on" or "off" end
 local function serialize()
-    return string.format("[controller]\ngyro_activation=%s\ngyro_space=%s\ngyro_sensitivity_x=%.1f\ngyro_sensitivity_y=%.1f\ngyro_deadzone=%.3f\ngyro_tightening=%.3f\ngyro_touch_pause=%s\n",
-        modes[cfg.mode], spaces[cfg.space], cfg.sx, cfg.sy, cfg.deadzone, cfg.tighten, cfg.touch and "on" or "off")
+    return string.format("[controller]\ngyro_activation=%s\ngyro_space=%s\ngyro_sensitivity_x=%.1f\ngyro_sensitivity_y=%.1f\ngyro_deadzone=%.3f\ngyro_tightening=%.3f\ngyro_touch_pause=%s\ngyro_custom_on_foot_aiming=%s\ngyro_custom_on_foot_not_aiming=%s\ngyro_custom_vehicle_aiming=%s\ngyro_custom_vehicle_not_aiming=%s\n",
+        modes[cfg.mode], spaces[cfg.space], cfg.sx, cfg.sy, cfg.deadzone, cfg.tighten, boolText(cfg.touch),
+        boolText(cfg.footAim), boolText(cfg.footFree), boolText(cfg.vehicleAim), boolText(cfg.vehicleFree))
+end
+local function readBool(value, fallback)
+    if value=="on" or value=="true" or value=="1" then return true end
+    if value=="off" or value=="false" or value=="0" then return false end
+    return fallback
 end
 local function enumIndex(list, value, fallback)
     for i,v in ipairs(list) do if v == value then return i end end
@@ -60,6 +67,10 @@ local function load()
     cfg.deadzone=number(parsed.gyro_deadzone,cfg.deadzone)
     cfg.tighten=number(parsed.gyro_tightening,cfg.tighten)
     if parsed.gyro_touch_pause then cfg.touch=not (parsed.gyro_touch_pause=="off" or parsed.gyro_touch_pause=="false" or parsed.gyro_touch_pause=="0") end
+    cfg.footAim=readBool(parsed.gyro_custom_on_foot_aiming,cfg.footAim)
+    cfg.footFree=readBool(parsed.gyro_custom_on_foot_not_aiming,cfg.footFree)
+    cfg.vehicleAim=readBool(parsed.gyro_custom_vehicle_aiming,cfg.vehicleAim)
+    cfg.vehicleFree=readBool(parsed.gyro_custom_vehicle_not_aiming,cfg.vehicleFree)
 end
 local function apply(save)
     local data=serialize()
@@ -95,6 +106,11 @@ local function refreshNative()
     cfg.deadzone=number(listener.deadzone,0.0)
     cfg.tighten=number(listener.tightening,1.5)
     cfg.touch=listener.touchPause
+    local flags={listener.customFootAim,listener.customFootFree,listener.customVehicleAim,listener.customVehicleFree}
+    for i=1,4 do
+        if type(flags[i])~="boolean" then error("Invalid custom activation settings") end
+    end
+    cfg.footAim,cfg.footFree,cfg.vehicleAim,cfg.vehicleFree=flags[1],flags[2],flags[3],flags[4]
     local data=serialize()
     if data~=lastNativeConfig then
         invalidate()
@@ -158,7 +174,9 @@ local function checkGame()
     -- Checking both local state and vehicle mount makes driver and passenger exclude the on-foot mode.
     local onFoot=not mounted and vehicle==0 and not Game.GetMountedVehicle(player)
     local aiming=psm:GetInt(blackboardDefs.PlayerStateMachine.UpperBody)==6
-    -- gamePSMUpperBodyStates.Aim == 6; not left trigger (may brake), nor simply a drawn weapon.
+    -- gamePSMUpperBodyStates.Aim == 6. Verified against the actual game's
+    -- driver-combat AND autodrive-combat aim context decisions (same value).
+    -- Do not treat the brake, a trigger press or simply a drawn weapon as aim.
     return true, aiming, onFoot, "open: "..(onFoot and "on foot" or "mounted")..(aiming and ", aiming" or "")
 end
 registerForEvent("onInit",function()
@@ -240,6 +258,18 @@ registerForEvent("onDraw",function()
     if ImGui.Begin("Native Camera Gyro") then
         if not ready then ImGui.TextWrapped(message ~= "" and message or "Native bridge unavailable. Check required versions."); ImGui.End(); return end
         cfg.mode=combo("Gyro activation",cfg.mode,modeNames)
+        if cfg.mode==5 then
+            -- The four choices remain saved when switching presets.
+            for _,entry in ipairs({
+                {"On foot: aiming","footAim"},
+                {"On foot: not aiming","footFree"},
+                {"In vehicle: aiming","vehicleAim"},
+                {"In vehicle: not aiming","vehicleFree"}
+            }) do
+                local value,changed=ImGui.Checkbox(entry[1],cfg[entry[2]])
+                if changed then dirty=true; cfg[entry[2]]=value end
+            end
+        end
         if cfg.mode~=1 then
             cfg.space=combo("Motion space",cfg.space,spaceNames)
             cfg.sx=changedFloat("Horizontal sensitivity",cfg.sx,true)

@@ -167,7 +167,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle plugin, RED4ex
 RED4EXT_C_EXPORT void RED4EXT_CALL Query(RED4ext::v1::PluginInfo* info) {
     info->name = L"Native Camera Gyro";
     info->author = L"Native Camera Gyro contributors";
-    info->version = RED4EXT_V1_SEMVER(0,1,4);
+    info->version = RED4EXT_V1_SEMVER(1,1,0);
     info->runtime = SupportedRuntime().value_or(RED4EXT_V1_RUNTIME_VERSION_2_50);
     info->sdk = RED4EXT_V1_SDK_VERSION_CURRENT;
 }

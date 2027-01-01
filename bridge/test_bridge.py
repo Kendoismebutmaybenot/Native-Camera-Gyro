@@ -54,6 +54,10 @@ with TemporaryDirectory() as d:
     lua.eval("events.onInit")()
     assert "gyro_activation=on_foot\n" in lua.globals().config
     tick((True,False,True))
+    assert "gyro_custom_on_foot_aiming=on" in lua.globals().config
+    assert "gyro_custom_on_foot_not_aiming=on" in lua.globals().config
+    assert "gyro_custom_vehicle_aiming=off" in lua.globals().config
+    assert "gyro_custom_vehicle_not_aiming=off" in lua.globals().config
     # Reload with aiming enabled, quarter-steps and precise one-tenth sensitivity.
     settings.write_text("[controller]\ngyro_activation=aiming\ngyro_space=laser\ngyro_sensitivity_x=2.34\ngyro_deadzone=0.75\ngyro_tightening=1.25\ngyro_touch_pause=off\n")
     lua.eval("events.onInit")()
@@ -124,22 +128,49 @@ with TemporaryDirectory() as d:
     lua.execute('selected={}; input={}; buttons={["Recalibrate gyro"]=true}; ImGui.Checkbox=function(l,v)return v,false end')
     lua.eval("events.onDraw")()
     assert lua.globals().calibrations==1
+    # Four independent switches are visible only for Custom in the fallback.
+    lua.execute("""
+    seen={}; buttons={["Apply and save"]=true}
+    selected={["Gyro activation"]="Custom"}
+    ImGui.Checkbox=function(label,value)
+      seen[label]=true
+      local wanted={["On foot: aiming"]=false,["On foot: not aiming"]=false,
+                    ["In vehicle: aiming"]=true,["In vehicle: not aiming"]=false}
+      if wanted[label]~=nil then return wanted[label],value~=wanted[label] end
+      return value,false
+    end
+    """)
+    lua.eval("events.onDraw")()
+    saved=settings.read_text()
+    labels=["On foot: aiming","On foot: not aiming","In vehicle: aiming","In vehicle: not aiming"]
+    assert all(lua.globals().seen[label] for label in labels)
+    assert "gyro_activation=custom" in saved
+    assert "gyro_custom_on_foot_aiming=off" in saved and "gyro_custom_on_foot_not_aiming=off" in saved
+    assert "gyro_custom_vehicle_aiming=on" in saved and "gyro_custom_vehicle_not_aiming=off" in saved
+    # Switching away hides these four options without losing their values.
+    lua.execute('seen={}; selected={["Gyro activation"]="Always"}')
+    lua.eval("events.onDraw")()
+    assert not any(lua.globals().seen[label] for label in labels)
+    assert "gyro_custom_vehicle_aiming=on" in settings.read_text()
     lua.eval("events.onOverlayClose")()
     tick((False,False,False)) # no player
     lua.eval("events.onInit")()
     assert "gyro_activation=always" in lua.globals().config
     assert "gyro_sensitivity_x=4.1" in lua.globals().config
+    assert "gyro_custom_vehicle_aiming=on" in lua.globals().config
     menu=Path(__file__).resolve().parent/"mod"/"r6"/"scripts"/"NativeCameraGyro"/"Settings.reds"
     script=menu.read_text(encoding="utf-8")
     assert "OnFoot = 0" in script and "Always = 1" in script and "Aiming = 2" in script
     assert "public let enabled: Bool = true;" in script
     assert "public let activation: NCGAimMode = NCGAimMode.OnFoot;" in script
     assert "return 3;" in script and "return EnumInt(this.activation);" not in script
+    assert "Custom = 3" in script and "return 4;" in script
+    assert script.count('ModSettings.dependency", "activation=Custom"')==4
     # Use actual entry point with a listener modeling the public API: Bind receives
     # only accepted values, whose updates occur after Apply. No legacy INI is read.
     lua.execute("""
     nativeMod=true; modReady=false; unbound=0
-    native={enabled=false,activity=1,space=0,sensitivityX=2.0,sensitivityY=2.0,deadzone=0,tightening=1.5,touchPause=true,calibration=true}
+    native={enabled=false,activity=1,space=0,sensitivityX=2.0,sensitivityY=2.0,deadzone=0,tightening=1.5,touchPause=true,calibration=true,customFootAim=true,customFootFree=true,customVehicleAim=false,customVehicleFree=false}
     function native:Bind() return modReady end
     function native:Unbind() unbound=unbound+1 end
     function native:ReadActivation() return self.enabled and self.activity or 0 end
@@ -169,6 +200,30 @@ with TemporaryDirectory() as d:
             assert f"gyro_activation={name}\n" in current
             assert f"gyro_space={n}\n" in current
             checks+=1
+    # The native settings listener exports every possible combination, with
+    # no INI overwrite or accidental loss when another preset is selected.
+    flag_names=["customFootAim","customFootFree","customVehicleAim","customVehicleFree"]
+    keys=["gyro_custom_on_foot_aiming","gyro_custom_on_foot_not_aiming","gyro_custom_vehicle_aiming","gyro_custom_vehicle_not_aiming"]
+    for mask in range(16):
+        cfg.activity=4
+        for i,k in enumerate(flag_names): cfg[k]=bool(mask&(1<<i))
+        lua.eval("events.onUpdate")(0.2)
+        current=lua.globals().config
+        assert "gyro_activation=custom\n" in current
+        for i,k in enumerate(keys):
+            assert k+"="+("on" if mask&(1<<i) else "off")+"\n" in current
+        for foot,aim in [(True,True),(True,False),(False,True),(False,False)]:
+            lua.globals().state.vehicle=0 if foot else (6 if aim else 1)
+            lua.globals().state.mounted=not foot
+            lua.globals().state.aim=6 if aim else 0
+            tick((True,aim,foot))
+        checks+=1
+    cfg.activity=1
+    lua.eval("events.onUpdate")(0.2)
+    assert all(k+"=on\n" in lua.globals().config for k in keys)
+    cfg.activity=4
+    lua.eval("events.onUpdate")(0.2)
+    assert all(k+"=on\n" in lua.globals().config for k in keys)
     cfg.sensitivityX=4.14;cfg.sensitivityY=1.76
     cfg.deadzone=0.75;cfg.tightening=1.25;cfg.touchPause=False
     lua.eval("events.onUpdate")(0.2)

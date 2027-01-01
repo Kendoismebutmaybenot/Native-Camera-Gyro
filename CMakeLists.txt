@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.23)
-project(NativeCameraGyro VERSION 0.1.4 LANGUAGES CXX)
+project(NativeCameraGyro VERSION 1.1.0 LANGUAGES CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Use an x64 MSVC toolchain.")
 endif()

@@ -7,13 +7,13 @@
 #include "red.hpp"
 #include "log.hpp"
 #include "sensor.hpp"
-extern "C" unsigned char ncg_mode();
+extern "C" unsigned char ncg_activation();
 extern "C" ncg::Turn ncg_turn(bool allow);
 extern "C" void ncg_close();
 namespace {
 bool initialized=false, recognized=false, active=false, worker=false, adapter=false;
 uint32_t last_view=0; uintptr_t last_camera=0; bool last_foot=false;
-unsigned char last_mode=255, last_sensor=255;
+unsigned char last_activation=255, last_sensor=255;
 int last_gate=-1;
 ULONGLONG last_gate_log=0;
 bool last_write=false;
@@ -65,12 +65,15 @@ void block(){
 void port_update(bool allowed,bool aiming,bool on_foot){
     if(!initialized)init();
     if(!recognized)return;
-    const auto m=ncg_mode();
+    const auto activation=ncg_activation();
+    const auto m=activation&0xf, custom_mask=activation>>4;
     // The settings must have arrived before motion; the internal default stays Off.
     // Run sensor processing even when the panel is open to calibrate.
-    if(m!=last_mode) {
-        gyro4all::log("Activation mode: %s", m==1?"Always":m==2?"Only while aiming":m==3?"Only while on foot":"Off");
-        last_mode=m;
+    if(activation!=last_activation) {
+        gyro4all::log("Activation mode: %s", m==1?"Always":m==2?"Only while aiming":m==3?"Only while on foot":m==4?"Custom":"Off");
+        if(m==4) gyro4all::log("Custom: on-foot aim %u, on-foot free %u, vehicle aim %u, vehicle free %u",
+            unsigned(bool(custom_mask&1)), unsigned(bool(custom_mask&2)), unsigned(bool(custom_mask&4)), unsigned(bool(custom_mask&8)));
+        last_activation=activation;
     }
     if(m&&!worker){sensor_start();worker=true;}
     const auto sensor=sensor_health();
@@ -80,7 +83,7 @@ void port_update(bool allowed,bool aiming,bool on_foot){
         last_sensor=sensor;
     }
     const bool focus=foreground();
-    const int gate = !m ? 0 : !allowed ? 1 : !focus ? 2 : !ncg::gate(m,true,aiming,on_foot) ? 3 : 4;
+    const int gate = !m ? 0 : !allowed ? 1 : !focus ? 2 : !ncg::gate(m,true,aiming,on_foot,custom_mask) ? 3 : 4;
     const auto now=GetTickCount64();
     if(gate!=last_gate && (last_gate<0 || now-last_gate_log>=500)) {
         static const char* states[]={"activation Off","gameplay/UI state unavailable or blocked","game not foreground","activation condition not met","open"};
@@ -107,5 +110,5 @@ void port_close(){
     if(worker) sensor_stop();
     if(adapter) gyro4all::red::close();
     ncg_close(); gyro4all::log_close();
-    initialized=recognized=active=worker=adapter=false;last_view=0; last_camera=0; last_mode=last_sensor=255;last_gate=-1;last_gate_log=0;last_write=false;
+    initialized=recognized=active=worker=adapter=false;last_view=0; last_camera=0; last_activation=last_sensor=255;last_gate=-1;last_gate_log=0;last_write=false;
 }

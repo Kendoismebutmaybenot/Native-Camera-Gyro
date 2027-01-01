@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <string>
 using namespace gyro4all;
 struct Camera final : Engine {
     double p=0,y=0,upper=400.; int writes=0;
@@ -20,6 +21,7 @@ struct Camera final : Engine {
 void check(bool val){if(!val){std::fputs("contract failed\n",stderr);std::exit(1);}}
 extern "C" void ncg_config(const char*,size_t);
 extern "C" uint8_t ncg_mode();
+extern "C" uint8_t ncg_activation();
 void port_update(bool,bool,bool);
 void port_close();
 int main(){
@@ -28,6 +30,27 @@ int main(){
     const bool want=live && ((mode==1)||(mode==2&&ads)||(mode==3&&foot));
     check(ncg::gate(mode,live,ads,foot)==want);
   }
+  // Configure through the actual deployed parser/FFI, exercise every mask
+  // against all contexts while open/blocked. This also catches bit transposition.
+  const char* keys[]={"gyro_custom_on_foot_aiming","gyro_custom_on_foot_not_aiming",
+      "gyro_custom_vehicle_aiming","gyro_custom_vehicle_not_aiming"};
+  for(uint8_t mask=0;mask<16;mask++) {
+    std::string cfg="[controller]\ngyro_activation=custom\n";
+    for(int i=0;i<4;i++) cfg+=std::string(keys[i])+"="+((mask&(1<<i))?"on":"off")+"\n";
+    ncg_config(cfg.data(),cfg.size());
+    const auto actual=ncg_activation();
+    check(ncg_mode()==4 && (actual&15)==4 && (actual>>4)==mask);
+    for(bool world:{false,true}) for(int context=0;context<4;context++) {
+      const bool aim=context==0 || context==2, foot=context<2;
+      check(ncg::gate(actual&15,world,aim,foot,actual>>4)==(world && bool(mask&(1<<context))));
+      for(uint8_t preset=0;preset<4;preset++)
+        check(ncg::gate(preset,world,aim,foot,mask)==(world && (preset==1 || (preset==2&&aim) || (preset==3&&foot))));
+    }
+  }
+  // Upgrading an old config does not unexpectedly select Custom or enable vehicles.
+  const char old[]="[controller]\ngyro_activation=on_foot\n";
+  ncg_config(old,sizeof(old)-1);
+  check(ncg_mode()==3 && (ncg_activation()>>4)==3);
   for (int mask=0;mask<32;mask++){
     EngineFrame f; f.in_game=mask&1; f.view_id=(mask&2)?2:0; f.paused=mask&4; f.cursor=mask&8; f.no_camera=mask&16;
     const int old=e.writes; const bool yes=mask==3;
@@ -46,5 +69,5 @@ int main(){
   // fails closed, creates no HID handles, writes no camera and no game files.
   const char cfg[]="[controller]\ngyro_activation=always"; ncg_config(cfg,sizeof(cfg)-1);
   check(ncg_mode()==1);port_update(true,false,true);port_close();check(ncg_mode()==0);
-  std::puts("Game mode/focus gates, view flags, direction, zoom gain, native limits, and non-game host passed.");
+  std::puts("Custom 16 masks x 4 contexts x 2 world gates (128), presets independent of mask (512), config ABI, view flags, native limits and non-game host passed.");
 }

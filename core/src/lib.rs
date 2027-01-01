@@ -15,6 +15,8 @@ fn source()->std::sync::MutexGuard<'static,Source> { SOURCE.lock().unwrap_or_els
 #[unsafe(no_mangle)]
 pub extern "C" fn ncg_mode()->u8 { gyro::mode() }
 #[unsafe(no_mangle)]
+pub extern "C" fn ncg_activation()->u8 { gyro::activation() }
+#[unsafe(no_mangle)]
 pub extern "C" fn ncg_enabled()->bool { gyro::mode()!=0 }
 #[unsafe(no_mangle)]
 pub extern "C" fn ncg_status()->u8 { gyro::calibration_status() }

@@ -15,6 +15,9 @@ pub(super) enum PadConnection {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub mode: u8,
+    // Bit 0 = foot aiming, 1 = foot not aiming, 2 = vehicle aiming,
+    // 3 = vehicle not aiming. Persistent even when another preset is selected.
+    pub custom_mask: u8,
     pub space: u8,
     pub sensitivity: f32,
     pub sensitivity_y: f32,
@@ -26,22 +29,25 @@ pub struct Settings {
 type GyroSettings = Settings;
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: 0, space: 0, sensitivity: 2.0, sensitivity_y: 2.0,
+        Self { mode: 0, custom_mask: 0b0011, space: 0, sensitivity: 2.0, sensitivity_y: 2.0,
             deadzone: 0., tighten: 1.5, touch_pause: true, calibration_request: 0 }
     }
 }
 fn lock<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+// Mode and mask must be observed as a coherent snapshot by the camera thread.
+static ACTIVATION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b0011_0000);
+fn activation_value(s: &Settings) -> u8 { (s.custom_mask & 0xf) << 4 | (s.mode & 0xf) }
+pub fn activation() -> u8 { ACTIVATION.load(Ordering::Acquire) }
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
     let value = read_settings();
-    MODE.store(value.mode, Ordering::Release);
+    ACTIVATION.store(activation_value(&value), Ordering::Release);
     SENSOR.store(value.mode != 0, Ordering::Release);
     Mutex::new(value)
 });
 /// The camera's off path is one atomic load; settings() primes it at install.
-pub fn mode() -> u8 { MODE.load(Ordering::Acquire) }
+pub fn mode() -> u8 { activation() & 0xf }
 static STATUS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 fn status(value: u8) {
     STATUS.store(value, Ordering::Release);
@@ -50,7 +56,8 @@ pub fn calibration_status() -> u8 { STATUS.load(Ordering::Acquire) }
 pub fn settings() -> Settings { *lock(&SETTINGS) }
 pub fn set_settings(mut value: Settings) {
     let finite = |x: f32, fallback: f32| if x.is_finite() { x.clamp(0.,10.) } else { fallback };
-    value.mode = value.mode.min(3);
+    if value.mode > 4 { value.mode = 0; }
+    value.custom_mask &= 0xf;
     value.space = value.space.min(5);
     value.sensitivity = (finite(value.sensitivity,2.)*10.).round()/10.;
     value.sensitivity_y = (finite(value.sensitivity_y,2.)*10.).round()/10.;
@@ -66,7 +73,7 @@ pub fn set_settings(mut value: Settings) {
         }
         SENSOR.store(value.mode != 0, Ordering::Release);
         *current = value;
-        MODE.store(value.mode, Ordering::Release);
+        ACTIVATION.store(activation_value(&value), Ordering::Release);
     }
 }
 /// Fix the request to the connection the player currently controls. The next
@@ -95,7 +102,21 @@ pub(super) fn parse_settings(text: &str) -> Settings {
             .map(|x| x.clamp(0.,10.)).unwrap_or(fallback);
         match key.as_str() {
             "gyro_activation" => s.mode = match val.as_str() {
-                "always" => 1, "aiming" => 2, "on_foot" => 3, _ => 0
+                "always" => 1, "aiming" => 2, "on_foot" => 3, "custom" => 4, _ => 0
+            },
+            "gyro_custom_on_foot_aiming" | "gyro_custom_on_foot_not_aiming" |
+            "gyro_custom_vehicle_aiming" | "gyro_custom_vehicle_not_aiming" => {
+                let bit = match key.as_str() {
+                    "gyro_custom_on_foot_aiming" => 1,
+                    "gyro_custom_on_foot_not_aiming" => 2,
+                    "gyro_custom_vehicle_aiming" => 4,
+                    _ => 8,
+                };
+                match val.as_str() {
+                    "true" | "on" | "1" => s.custom_mask |= bit,
+                    "false" | "off" | "0" => s.custom_mask &= !bit,
+                    _ => {}
+                }
             },
             "gyro_space" => s.space = match val.as_str() {
                 "world" => 1, "local_yaw" => 2, "local_roll" => 3, "local_yaw_roll" => 4, "laser" | "laser_pointer" => 5, _ => 0
@@ -359,6 +380,47 @@ mod tests {
     }
 
     #[test]
+    fn custom_mask_parses_all_combinations_and_preserves_legacy_presets() {
+        let keys=["gyro_custom_on_foot_aiming","gyro_custom_on_foot_not_aiming",
+                  "gyro_custom_vehicle_aiming","gyro_custom_vehicle_not_aiming"];
+        for mask in 0u8..16 {
+            let mut data=String::from("[controller]\ngyro_activation=custom\n");
+            for (i,k) in keys.iter().enumerate() {
+                data.push_str(&format!("{k}={}\n", if mask & (1 << i) != 0 {"on"} else {"off"}));
+            }
+            let value=parse_settings(&data);
+            assert_eq!(value.mode,4);
+            assert_eq!(value.custom_mask,mask);
+            assert_eq!(activation_value(&value),mask<<4|4);
+        }
+        for (name,mode) in [("off",0),("always",1),("aiming",2),("on_foot",3)] {
+            let value=parse_settings(&format!("[controller]\ngyro_activation={name}"));
+            assert_eq!(value.mode,mode);
+            assert_eq!(value.custom_mask,3);
+        }
+        let value=parse_settings("[controller]\ngyro_activation=custom\ngyro_custom_on_foot_aiming=invalid\ngyro_custom_vehicle_aiming=1\ngyro_custom_vehicle_not_aiming=false");
+        assert_eq!(value.custom_mask,7);
+        assert_eq!(parse_settings("[controller]\ngyro_activation=invalid").mode,0);
+    }
+
+    #[test]
+    fn changing_custom_mask_flushes_pending_motion() {
+        set_settings(Settings { mode:4,custom_mask:3,..Default::default() });
+        let now=Instant::now();
+        {
+            let mut m=lock(&STATE);
+            m.gate=Some(now);m.pending=[9.,4.];m.blend=Some((2,3,[1.,1.]));
+        }
+        set_settings(Settings { mode:4,custom_mask:4,..Default::default() });
+        assert_eq!(activation(),0x44);
+        {
+            let m=lock(&STATE);
+            assert_eq!(m.pending,[0.;2]);assert!(m.blend.is_none() && m.gate.is_none());
+        }
+        set_settings(Settings::default());
+    }
+
+    #[test]
     fn preserves_quarter_steps_and_accepts_lmb_laser_name() {
         let value = parse_settings("[controller]\ngyro_space=laser\ngyro_deadzone=0.75\ngyro_tightening=1.25");
         assert_eq!(value.space, 5);
@@ -399,6 +461,7 @@ mod tests {
         let mut st = Motion::default();
         let mut s = GyroSettings {
             mode: 1,
+            custom_mask: 0b0011,
             space: 2,
             sensitivity: 1.,
             sensitivity_y: 1.,

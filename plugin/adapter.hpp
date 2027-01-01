@@ -6,8 +6,12 @@
 #include "engine.hpp"
 namespace ncg {
 struct Turn {float right,up;};
-constexpr bool gate(uint8_t mode,bool world,bool aim,bool foot){
-    return world && (mode==1 || (mode==2 && aim) || (mode==3 && foot));
+constexpr bool gate(uint8_t mode,bool world,bool aim,bool foot,uint8_t custom_mask=0){
+    // Map actual player context/aim state to exactly one bit. No button or
+    // trigger heuristics: the game supplies its own aim/mount state.
+    const uint8_t bit = foot ? (aim ? 1 : 2) : (aim ? 4 : 8);
+    return world && (mode==1 || (mode==2 && aim) || (mode==3 && foot)
+        || (mode==4 && (custom_mask & bit)!=0));
 }
 inline bool camera_ok(const gyro4all::EngineFrame& f) {
     return f.in_game && f.view_id && !f.paused && !f.cursor && !f.no_camera;

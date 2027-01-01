@@ -4,7 +4,8 @@
 public enum NCGAimMode {
   OnFoot = 0,
   Always = 1,
-  Aiming = 2
+  Aiming = 2,
+  Custom = 3
 }
 
 @if(ModuleExists("ModSettingsModule"))
@@ -31,7 +32,32 @@ public class NativeCameraGyroMenuSettings {
   @runtimeProperty("ModSettings.displayValues.Always", "Always")
   @runtimeProperty("ModSettings.displayValues.Aiming", "Only while aiming")
   @runtimeProperty("ModSettings.displayValues.OnFoot", "Only while on foot")
+  @runtimeProperty("ModSettings.displayValues.Custom", "Custom")
   public let activation: NCGAimMode = NCGAimMode.OnFoot;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "On foot: aiming")
+  @runtimeProperty("ModSettings.description", "Enable gyro while on foot and in the game's aiming state.")
+  @runtimeProperty("ModSettings.dependency", "activation=Custom")
+  public let customFootAim: Bool = true;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "On foot: not aiming")
+  @runtimeProperty("ModSettings.description", "Enable gyro while on foot in ordinary gameplay, without aiming.")
+  @runtimeProperty("ModSettings.dependency", "activation=Custom")
+  public let customFootFree: Bool = true;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "In vehicle: aiming")
+  @runtimeProperty("ModSettings.description", "Enable gyro while mounted and in the game's aiming state. Holding the brake alone does not count.")
+  @runtimeProperty("ModSettings.dependency", "activation=Custom")
+  public let customVehicleAim: Bool = false;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "In vehicle: not aiming")
+  @runtimeProperty("ModSettings.description", "Enable gyro for mounted free-look without aiming.")
+  @runtimeProperty("ModSettings.dependency", "activation=Custom")
+  public let customVehicleFree: Bool = false;
 
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Motion space")
@@ -121,6 +147,9 @@ public class NativeCameraGyroMenuSettings {
     };
     if Equals(this.activation, NCGAimMode.Aiming) {
       return 2;
+    };
+    if Equals(this.activation, NCGAimMode.Custom) {
+      return 4;
     };
     return 3;
   }

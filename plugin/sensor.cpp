@@ -211,6 +211,8 @@ HANDLE stop_event = nullptr;
 
 unsigned char sensor_health() { return health.load(std::memory_order_acquire); }
 
+bool sensor_present_hint() noexcept { try { return !enumerate().empty(); } catch (...) { return false; } }
+
 void sensor_start() {
     AcquireSRWLockExclusive(&lifecycle);
     if (!thread) {

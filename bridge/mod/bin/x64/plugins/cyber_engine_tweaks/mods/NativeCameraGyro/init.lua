@@ -5,7 +5,12 @@ local modes = {"off", "always", "aiming", "on_foot", "custom"}
 local modeNames = {"Off", "Always", "Only while aiming", "Only while on foot", "Custom"}
 local spaces = {"player","world","local_yaw","local_roll","local_yaw_roll","laser_pointer"}
 local spaceNames = {"Player","World","Local yaw","Local roll","Local yaw + roll","Laser pointer"}
-local cfg = {mode=4, space=1, sx=2.0, sy=2.0, deadzone=0.0, tighten=1.5, touch=true, footAim=true, footFree=true, vehicleAim=false, vehicleFree=false}
+local recenterButtons={"unbound","l3","r3","touchpad","dpad_up","dpad_right","dpad_down","dpad_left","touchpad_double_tap"}
+local recenterNames={"Unbound","L3","R3","Touchpad click","D-pad Up","D-pad Right","D-pad Down","D-pad Left","Touchpad double-tap (no click)"}
+local backends={"auto","direct_hid","sdl3"}
+local backendNames={"Automatic","Direct DualSense HID","SDL3"}
+local sdlSlotNames={"Automatic","1","2","3","4","5","6","7","8"}
+local cfg = {mode=4,backend=1,sdlSlot=1,steamDeckHid=false, space=1, sx=2.0, sy=2.0, deadzone=0.0, tighten=1.5, touch=true, footAim=true, footFree=true, vehicleAim=false, vehicleFree=false, flick=false, flickThreshold=0.90, flickDuration=0.10,recenter=1}
 local ready, overlay, dirty, error_logged = false, false, false, false
 local status, message = 0, ""
 local nativeMenu, listener, calibrationBaseline, lastNativeConfig = false, nil, nil, nil
@@ -32,9 +37,9 @@ local function releaseListener()
 end
 local function boolText(value) return value and "on" or "off" end
 local function serialize()
-    return string.format("[controller]\ngyro_activation=%s\ngyro_space=%s\ngyro_sensitivity_x=%.1f\ngyro_sensitivity_y=%.1f\ngyro_deadzone=%.3f\ngyro_tightening=%.3f\ngyro_touch_pause=%s\ngyro_custom_on_foot_aiming=%s\ngyro_custom_on_foot_not_aiming=%s\ngyro_custom_vehicle_aiming=%s\ngyro_custom_vehicle_not_aiming=%s\n",
-        modes[cfg.mode], spaces[cfg.space], cfg.sx, cfg.sy, cfg.deadzone, cfg.tighten, boolText(cfg.touch),
-        boolText(cfg.footAim), boolText(cfg.footFree), boolText(cfg.vehicleAim), boolText(cfg.vehicleFree))
+    return string.format("[controller]\ngyro_activation=%s\ngyro_backend=%s\ngyro_sdl_slot=%d\ngyro_steam_deck_hid=%s\ngyro_space=%s\ngyro_sensitivity_x=%.1f\ngyro_sensitivity_y=%.1f\ngyro_deadzone=%.3f\ngyro_tightening=%.3f\ngyro_touch_pause=%s\ngyro_custom_on_foot_aiming=%s\ngyro_custom_on_foot_not_aiming=%s\ngyro_custom_vehicle_aiming=%s\ngyro_custom_vehicle_not_aiming=%s\nflick_stick=%s\nflick_outer_threshold=%.2f\nflick_duration=%.2f\nrecenter_button=%s\n",
+        modes[cfg.mode], backends[cfg.backend], cfg.sdlSlot-1, boolText(cfg.steamDeckHid), spaces[cfg.space], cfg.sx, cfg.sy, cfg.deadzone, cfg.tighten, boolText(cfg.touch),
+        boolText(cfg.footAim), boolText(cfg.footFree), boolText(cfg.vehicleAim), boolText(cfg.vehicleFree), boolText(cfg.flick), cfg.flickThreshold, cfg.flickDuration, recenterButtons[cfg.recenter])
 end
 local function readBool(value, fallback)
     if value=="on" or value=="true" or value=="1" then return true end
@@ -51,6 +56,11 @@ local function number(value, fallback, tenth)
     n=math.max(0,math.min(10,n))
     return tenth and math.floor(n*10+0.5)/10 or n
 end
+local function flickNumber(value, fallback, min, max)
+    local n=tonumber(value)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return fallback end
+    return math.floor(math.max(min,math.min(max,n))*100+0.5)/100
+end
 local function load()
     local f=io.open(file,"r")
     if not f then return end
@@ -61,6 +71,10 @@ local function load()
     end
     f:close()
     cfg.mode=enumIndex(modes,parsed.gyro_activation,cfg.mode)
+    cfg.backend=enumIndex(backends,parsed.gyro_backend,1)
+    cfg.steamDeckHid=readBool(parsed.gyro_steam_deck_hid,false)
+    local slot=tonumber(parsed.gyro_sdl_slot)
+    cfg.sdlSlot=slot and slot>=0 and slot<=8 and slot%1==0 and slot+1 or 1
     cfg.space=enumIndex(spaces,parsed.gyro_space=="laser" and "laser_pointer" or parsed.gyro_space,cfg.space)
     cfg.sx=number(parsed.gyro_sensitivity_x,cfg.sx,true)
     cfg.sy=number(parsed.gyro_sensitivity_y,cfg.sy,true)
@@ -71,6 +85,10 @@ local function load()
     cfg.footFree=readBool(parsed.gyro_custom_on_foot_not_aiming,cfg.footFree)
     cfg.vehicleAim=readBool(parsed.gyro_custom_vehicle_aiming,cfg.vehicleAim)
     cfg.vehicleFree=readBool(parsed.gyro_custom_vehicle_not_aiming,cfg.vehicleFree)
+    cfg.flick=readBool(parsed.flick_stick,false)
+    cfg.flickThreshold=flickNumber(parsed.flick_outer_threshold,0.90,0.50,0.95)
+    cfg.flickDuration=flickNumber(parsed.flick_duration,0.10,0.05,0.25)
+    cfg.recenter=enumIndex(recenterButtons,parsed.recenter_button,1)
 end
 local function apply(save)
     local data=serialize()
@@ -101,6 +119,11 @@ local function refreshNative()
     if type(m)~="number" or not modes[m+1] or type(sp)~="number" or not spaces[sp+1] then error("Invalid native menu state") end
     if type(listener.touchPause)~="boolean" or type(listener.calibration)~="boolean" then error("Invalid native menu toggle") end
     cfg.mode,cfg.space=m+1,sp+1
+    local backend=listener:ReadBackend()
+    cfg.backend=type(backend)=="number" and backends[backend+1] and backend+1 or 1
+    cfg.steamDeckHid=listener.steamDeckHid==true
+    local slot=tonumber(listener.sdlSlot)
+    cfg.sdlSlot=slot and slot>=0 and slot<=8 and slot%1==0 and slot+1 or 1
     cfg.sx=number(listener.sensitivityX,2.0,true)
     cfg.sy=number(listener.sensitivityY,2.0,true)
     cfg.deadzone=number(listener.deadzone,0.0)
@@ -111,6 +134,12 @@ local function refreshNative()
         if type(flags[i])~="boolean" then error("Invalid custom activation settings") end
     end
     cfg.footAim,cfg.footFree,cfg.vehicleAim,cfg.vehicleFree=flags[1],flags[2],flags[3],flags[4]
+    if type(listener.flickStick)~="boolean" then error("Invalid Flick Stick setting") end
+    cfg.flick=listener.flickStick
+    cfg.flickThreshold=flickNumber(listener.flickThreshold,0.90,0.50,0.95)
+    cfg.flickDuration=flickNumber(listener.flickDuration,0.10,0.05,0.25)
+    local recenter=listener:ReadRecenter()
+    cfg.recenter=type(recenter)=="number" and recenterButtons[recenter+1] and recenter+1 or 1
     local data=serialize()
     if data~=lastNativeConfig then
         invalidate()
@@ -248,6 +277,27 @@ local function combo(label,index,items)
     end
     return index
 end
+-- Capabilities describe the currently selected, fresh controller only.
+-- Zero is deliberately treated as unknown: do not erase a saved preference
+-- merely because there is no controller, a backend change is pending, or a
+-- connected controller does not expose a particular physical control.
+local function currentCapabilities()
+    local ok, mask=pcall(NCG_InputCapabilities)
+    if not ok or type(mask)~="number" or mask<0 or mask>511 or mask%1~=0 then return 0 end
+    return mask
+end
+local function hasCapability(mask,bit)
+    return math.floor(mask / 2^bit) % 2 == 1
+end
+local function recenterLabels(mask)
+    local names={}
+    for i,name in ipairs(recenterNames) do
+        -- enum index 2..8 -> mask bits 0..6; index 9 -> physical contact bit 7.
+        names[i]=i>1 and mask~=0 and not hasCapability(mask,i-2)
+            and (name.." (not on current controller)") or name
+    end
+    return names
+end
 local function changedFloat(label,value,tenth)
     local new,changed=ImGui.InputFloat(label,value,tenth and 0.1 or 0.25,1, tenth and "%.1f" or "%.2f")
     if changed then dirty=true; return number(new,value,tenth) end
@@ -271,13 +321,44 @@ registerForEvent("onDraw",function()
             end
         end
         if cfg.mode~=1 then
+            cfg.backend=combo("Gyro backend",cfg.backend,backendNames)
+            ImGui.TextWrapped("Automatic prefers direct DualSense/Edge HID, then the first eligible physical SDL3 controller. Choose SDL3 explicitly to select a numbered slot.")
+            if cfg.backend==3 then
+                cfg.sdlSlot=combo("SDL3 controller slot",cfg.sdlSlot,sdlSlotNames)
+                local deck,deckChanged=ImGui.Checkbox("Experimental Steam Deck native HID",cfg.steamDeckHid)
+                if deckChanged then cfg.steamDeckHid=deck;dirty=true end
+                if cfg.steamDeckHid then ImGui.TextWrapped("SDL may temporarily alter Steam Deck trackpad/lizard-mode behaviour. Disable or restart if controls conflict.") end
+                ImGui.TextWrapped("SDL3 requires physical gyro and accelerometer access. Slot Automatic selects the first eligible gamepad; see the mod log for the numbered slots. Virtual controllers may hide motion sensors.")
+            end
             cfg.space=combo("Motion space",cfg.space,spaceNames)
             cfg.sx=changedFloat("Horizontal sensitivity",cfg.sx,true)
             cfg.sy=changedFloat("Vertical sensitivity",cfg.sy,true)
             cfg.deadzone=changedFloat("Deadzone",cfg.deadzone,false)
             cfg.tighten=changedFloat("Tightening",cfg.tighten,false)
+            local capabilities=currentCapabilities()
+            if capabilities==0 then
+                ImGui.TextWrapped("Waiting for fresh controller capabilities. Options stay saved even when a controller is unavailable.")
+            end
             local value,changed=ImGui.Checkbox("Pause on touchpad contact",cfg.touch)
             if changed then dirty=true; cfg.touch=value end
+            if cfg.touch and capabilities~=0 and not hasCapability(capabilities,7) then
+                ImGui.TextWrapped("Touch pause is inactive: the current controller does not report physical touch contacts.")
+            end
+            local flick,changedFlick=ImGui.Checkbox("Flick Stick",cfg.flick)
+            if changedFlick then cfg.flick=flick; dirty=true end
+            if cfg.flick then
+                if capabilities~=0 and not hasCapability(capabilities,8) then
+                    ImGui.TextWrapped("Flick Stick is inactive: the current controller does not expose both right-stick axes.")
+                end
+                local threshold,changedThreshold=ImGui.InputFloat("Flick outer threshold",cfg.flickThreshold,0.05,0.1,"%.2f")
+                if changedThreshold then cfg.flickThreshold=flickNumber(threshold,cfg.flickThreshold,0.50,0.95); dirty=true end
+                local duration,changedDuration=ImGui.InputFloat("Flick duration (seconds)",cfg.flickDuration,0.01,0.05,"%.2f")
+                if changedDuration then cfg.flickDuration=flickNumber(duration,cfg.flickDuration,0.05,0.25); dirty=true end
+            end
+            cfg.recenter=combo("Recenter camera button",cfg.recenter,recenterLabels(capabilities))
+            if cfg.recenter>1 and capabilities~=0 and not hasCapability(capabilities,cfg.recenter-2) then
+                ImGui.TextWrapped("Recenter binding is inactive on the current controller; your choice is retained for another controller.")
+            end
             ImGui.TextWrapped("Hold your controller still for calibration.")
             if ImGui.Button("Recalibrate gyro") then if not dirty then NCG_Calibrate() else message="Apply settings before calibration." end end
             local statuses={"", "Calibrating (keep controller still)", "Calibrated", "No controller", "Calibration unavailable", "Movement detected: retry while still"}

@@ -10,6 +10,8 @@ class Engine;
 namespace red {
 Engine& engine();
 uintptr_t camera_identity();
+// Diagnostic read of already validated on-foot pitch and body heading.
+bool diagnostic_angles(double& pitch,double& yaw);
 void mounted(bool);
 void reset_scene();
 void close();

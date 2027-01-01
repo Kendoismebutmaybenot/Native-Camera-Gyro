@@ -11,7 +11,7 @@ int wmain(int argc,wchar_t** argv){
  auto m=(bool(*)(void*,uint8_t,const void*))GetProcAddress(dll,"Main");
  if(!q||!s||!m||s()!=1)return 4;
  RED4ext::v1::PluginInfo i{};q(&i);
- if(!i.name||wcscmp(i.name,L"Native Camera Gyro")||i.version.major!=1||i.version.minor!=1||i.version.patch!=0)return 5;
+ if(!i.name||wcscmp(i.name,L"Native Camera Gyro")||i.version.major!=1||i.version.minor!=2||i.version.patch!=0)return 5;
  // Must refuse this non-game process before touching game RTTI even if erroneously loaded.
  if(m(nullptr,0,nullptr))return 6;
  if(!m(nullptr,1,nullptr))return 7;

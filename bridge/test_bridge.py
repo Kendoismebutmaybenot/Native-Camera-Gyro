@@ -14,6 +14,8 @@ calls={}
 config=""
 mode=-1
 status=0
+capabilities=0
+function NCG_InputCapabilities() return capabilities end
 calibrations=0
 state={menu=false, scene=1, mounted=false, vehicle=0, aim=0, photo=false, braindance=false, dead=false, attached=true, missing=false, shard=false, tutorial=false, default=true,context=0,validVehicleContext=false}
 package.preload["GameUI"]=function()
@@ -53,6 +55,8 @@ with TemporaryDirectory() as d:
     lua.execute(path.read_text(encoding="utf-8-sig"))
     lua.eval("events.onInit")()
     assert "gyro_activation=on_foot\n" in lua.globals().config
+    assert "gyro_backend=auto" in lua.globals().config and "gyro_sdl_slot=0" in lua.globals().config and "gyro_steam_deck_hid=off" in lua.globals().config
+    assert "flick_stick=off" in lua.globals().config and "recenter_button=unbound" in lua.globals().config
     tick((True,False,True))
     assert "gyro_custom_on_foot_aiming=on" in lua.globals().config
     assert "gyro_custom_on_foot_not_aiming=on" in lua.globals().config
@@ -158,6 +162,51 @@ with TemporaryDirectory() as d:
     assert "gyro_activation=always" in lua.globals().config
     assert "gyro_sensitivity_x=4.1" in lua.globals().config
     assert "gyro_custom_vehicle_aiming=on" in lua.globals().config
+    # Explicit SDL settings remain editable even with no controller, and
+    # fallback capability labels only annotate, never reset preferences.
+    lua.execute("""
+    seen={}; messages={}; displayed={}
+    selected={["Gyro backend"]="SDL3",["SDL3 controller slot"]="3",["Recenter camera button"]="Touchpad double-tap (no click)"}
+    ImGui.BeginCombo=function(label,name) displayed[label]=name;combo=label;return selected[label]~=nil end
+    ImGui.TextWrapped=function(m) table.insert(messages,m) end
+    ImGui.Checkbox=function(label,value)
+      seen[label]=true
+      if label=="Flick Stick" then return true,value~=true end
+      if label=="Pause on touchpad contact" then return true,value~=true end
+      return value,false
+    end
+    buttons={["Apply and save"]=true}
+    """)
+    lua.eval("events.onOverlayOpen")()
+    lua.eval("events.onDraw")()
+    saved=settings.read_text()
+    assert "gyro_backend=sdl3" in saved and "gyro_sdl_slot=3" in saved
+    assert "flick_stick=on" in saved and "recenter_button=touchpad_double_tap" in saved
+    assert lua.globals().seen["Flick Stick"]
+    assert any("Waiting for fresh controller capabilities" in m for m in lua.globals().messages.values())
+    for mask,expected in [(1,True),(511,False),(0,False)]:
+        lua.globals().capabilities=mask
+        lua.execute("selected={};messages={};displayed={};seen={};buttons={}")
+        lua.eval("events.onDraw")()
+        assert ("not on current controller" in lua.globals().displayed["Recenter camera button"])==expected
+        for phrase in ("Flick Stick is inactive","Touch pause is inactive","Recenter binding is inactive"):
+            assert any(phrase in m for m in lua.globals().messages.values())==expected
+        assert settings.read_text()==saved
+        assert lua.globals().seen["Flick Stick"]
+        checks+=1
+    # Automatic never asks for a slot; the previously chosen explicit SDL
+    # slot is still serialized as a preference for when SDL3 is selected.
+    lua.execute('selected={["Gyro backend"]="Automatic"};displayed={};buttons={["Apply and save"]=true}')
+    lua.eval("events.onDraw")()
+    auto_saved=settings.read_text()
+    assert "gyro_backend=auto" in auto_saved and "gyro_sdl_slot=3" in auto_saved
+    assert lua.globals().displayed["SDL3 controller slot"] is None
+    lua.execute('selected={};displayed={};buttons={}')
+    lua.eval("events.onDraw")()
+    assert lua.globals().displayed["SDL3 controller slot"] is None
+    assert "recenter_button=touchpad_double_tap" in settings.read_text()
+    checks+=1
+    lua.eval("events.onOverlayClose")()
     menu=Path(__file__).resolve().parent/"mod"/"r6"/"scripts"/"NativeCameraGyro"/"Settings.reds"
     script=menu.read_text(encoding="utf-8")
     assert "OnFoot = 0" in script and "Always = 1" in script and "Aiming = 2" in script
@@ -165,17 +214,28 @@ with TemporaryDirectory() as d:
     assert "public let activation: NCGAimMode = NCGAimMode.OnFoot;" in script
     assert "return 3;" in script and "return EnumInt(this.activation);" not in script
     assert "Custom = 3" in script and "return 4;" in script
+    assert "Direct DualSense HID only" not in script
+    assert "Unsupported bindings remain saved but inactive" in script
     assert script.count('ModSettings.dependency", "activation=Custom"')==4
     # Use actual entry point with a listener modeling the public API: Bind receives
     # only accepted values, whose updates occur after Apply. No legacy INI is read.
     lua.execute("""
     nativeMod=true; modReady=false; unbound=0
-    native={enabled=false,activity=1,space=0,sensitivityX=2.0,sensitivityY=2.0,deadzone=0,tightening=1.5,touchPause=true,calibration=true,customFootAim=true,customFootFree=true,customVehicleAim=false,customVehicleFree=false}
+    native={enabled=false,activity=1,space=0,sensitivityX=2.0,sensitivityY=2.0,deadzone=0,tightening=1.5,touchPause=true,calibration=true,customFootAim=true,customFootFree=true,customVehicleAim=false,customVehicleFree=false,flickStick=false,flickThreshold=0.9,flickDuration=0.1,recenterButton=0,backend=0,sdlSlot=0,steamDeckHid=false}
     function native:Bind() return modReady end
     function native:Unbind() unbound=unbound+1 end
     function native:ReadActivation() return self.enabled and self.activity or 0 end
     function native:ReadSpace() return self.space end
-    function NewObject(name) assert(name=="NativeCameraGyroMenuSettings"); return native end
+    function native:ReadRecenter() return self.recenterButton end
+    function native:ReadBackend() return self.backend end
+    flickObj={bound=false}
+    function flickObj:Bind(player) self.bound=player; return true end
+    function flickObj:IsBound(player) return self.bound==player end
+    function flickObj:Unbind() self.bound=false end
+    function NewObject(name)
+      if name=="NCGFlickInputListener" then return flickObj end
+      assert(name=="NativeCameraGyroMenuSettings"); return native
+    end
     player={IsDead=function()return state.dead end, IsAttached=function()return state.attached end,GetEntityID=function()return 1 end}
     ImGui.Begin=function()error("Native menu must not draw CET editing controls")end
     """)
@@ -230,6 +290,37 @@ with TemporaryDirectory() as d:
     current=lua.globals().config
     assert "gyro_sensitivity_x=4.1" in current and "gyro_sensitivity_y=1.8" in current
     assert "gyro_deadzone=0.750" in current and "gyro_tightening=1.250" in current and "gyro_touch_pause=off" in current
+    # Native menu migration keeps flick and recenter off by default; configure
+    # both; native gate independently constrains Flick Stick to on-foot cameras.
+    cfg.flickStick=True; cfg.flickThreshold=0.84; cfg.flickDuration=0.15; cfg.recenterButton=6
+    lua.globals().state.vehicle=0;lua.globals().state.mounted=False
+    lua.eval("events.onUpdate")(0.2)
+    current=lua.globals().config
+    assert "flick_stick=on" in current and "flick_outer_threshold=0.84" in current and "flick_duration=0.15" in current and "recenter_button=dpad_down" in current
+    lua.globals().state.vehicle=1; lua.globals().state.mounted=True
+    tick((True,False,False))
+    lua.globals().state.vehicle=0;lua.globals().state.mounted=False
+    tick((True,False,True))
+    lua.globals().state.menu=True;tick((False,False,False))
+    lua.globals().state.menu=False;tick((True,False,True))
+    cfg.backend=2;cfg.sdlSlot=3;cfg.steamDeckHid=True
+    lua.globals().capabilities=1
+    lua.eval("events.onUpdate")(0.2)
+    assert "gyro_backend=sdl3" in lua.globals().config and "gyro_sdl_slot=3" in lua.globals().config and "gyro_steam_deck_hid=on" in lua.globals().config
+    assert "flick_stick=on" in lua.globals().config and "recenter_button=dpad_down" in lua.globals().config
+    cfg.backend=1
+    lua.eval("events.onUpdate")(0.2)
+    assert "gyro_backend=direct_hid" in lua.globals().config and "gyro_sdl_slot=3" in lua.globals().config
+    cfg.backend=0;cfg.steamDeckHid=False
+    cfg.recenterButton=8
+    lua.eval("events.onUpdate")(0.2)
+    assert "recenter_button=touchpad_double_tap" in lua.globals().config
+    assert "gyro_backend=auto" in lua.globals().config and "gyro_sdl_slot=3" in lua.globals().config
+    cfg.recenterButton=0
+    lua.eval("events.onUpdate")(0.2)
+    assert "recenter_button=unbound" in lua.globals().config
+    cfg.flickStick=False
+    lua.eval("events.onUpdate")(0.2)
     # No duplicate controls. Calibration flips in either direction, exactly once.
     lua.eval("events.onOverlayOpen")()
     lua.eval("events.onDraw")()

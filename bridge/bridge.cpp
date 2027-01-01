@@ -11,10 +11,17 @@
 
 void port_update(bool game_allowed, bool aiming, bool on_foot);
 void port_close();
+void port_inputs_stop();
+void port_flick_install();
+void port_flick_state(bool allowed,bool aiming,bool onFoot);
 extern "C" void ncg_config(const char*, size_t);
 extern "C" void ncg_calibrate();
 extern "C" unsigned char ncg_status();
 extern "C" unsigned char ncg_mode();
+extern "C" bool ncg_touch_recenter(bool);
+#ifndef NCG_BRIDGE_FIXTURE
+extern "C" uint32_t ncg_input_capabilities();
+#endif
 
 namespace {
 std::atomic<uint64_t> last_state{0};
@@ -25,6 +32,8 @@ RED4ext::v1::PluginHandle handle{};
 const RED4ext::v1::Sdk* sdk{};
 
 void submit(bool allowed, bool aiming, bool onFoot) {
+    if(!allowed || !onFoot) ncg_touch_recenter(false);
+    port_flick_state(allowed,aiming,onFoot);
     auto flags = allowed ? (1ull | (aiming ? 2ull : 0ull) | (onFoot ? 4ull : 0ull)) : 0ull;
     last_state.store((GetTickCount64() << 3) | flags, std::memory_order_release);
 }
@@ -61,6 +70,15 @@ void Mode(RED4ext::IScriptable*, RED4ext::CStackFrame* f, void* out, const RED4e
     if (out) *static_cast<int32_t*>(out) = ready.load(std::memory_order_acquire) ? ncg_mode() : -1;
 }
 
+void InputCapabilities(RED4ext::IScriptable*, RED4ext::CStackFrame* f, void* out, const RED4ext::rtti::IType*) {
+    f->code++;
+#ifdef NCG_BRIDGE_FIXTURE
+    if (out) *static_cast<int32_t*>(out) = 0;
+#else
+    if (out) *static_cast<int32_t*>(out) = ready.load(std::memory_order_acquire)
+        ? int32_t(ncg_input_capabilities() & 0x1ffu) : 0;
+#endif
+}
 void HasModSettings(RED4ext::IScriptable*, RED4ext::CStackFrame* f, void* out, const RED4ext::rtti::IType*) {
     f->code++;
     auto* rtti = RED4ext::CRTTISystem::Get();
@@ -86,7 +104,8 @@ void PostRegister() {
         reg("NCG_Calibrate", &Calibrate, {}) &&
         reg("NCG_Status", &Status, {}, "Int32") &&
         reg("NCG_Mode", &Mode, {}, "Int32") &&
-        reg("NCG_HasModSettings", &HasModSettings, {}, "Bool");
+        reg("NCG_HasModSettings", &HasModSettings, {}, "Bool") &&
+        reg("NCG_InputCapabilities", &InputCapabilities, {}, "Int32");
 
     ready.store(ok, std::memory_order_release);
     if (!ok && sdk) sdk->logger->Error(handle, "NativeCameraGyro: RTTI registration failed; gyro remains disabled.");
@@ -111,6 +130,7 @@ void CloseOnce() {
 bool Exit(RED4ext::CGameApplication*) {
     last_state.store(0, std::memory_order_release);
     port_update(false, false, false);
+    port_inputs_stop();
     return true;
 }
 std::optional<RED4ext::v1::FileVer> SupportedRuntime() {
@@ -161,13 +181,14 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle plugin, RED4ex
         if (!api->gameStates->Add(plugin, RED4ext::EGameStateType::Running, &state)) return false;
         rtti->AddRegisterCallback(&Register);
         rtti->AddPostRegisterCallback(&PostRegister);
+        port_flick_install();
     } else if (reason == RED4ext::v1::EMainReason::Unload) CloseOnce();
     return true;
 }
 RED4EXT_C_EXPORT void RED4EXT_CALL Query(RED4ext::v1::PluginInfo* info) {
     info->name = L"Native Camera Gyro";
     info->author = L"Native Camera Gyro contributors";
-    info->version = RED4EXT_V1_SEMVER(1,1,0);
+    info->version = RED4EXT_V1_SEMVER(1,2,0);
     info->runtime = SupportedRuntime().value_or(RED4EXT_V1_RUNTIME_VERSION_2_50);
     info->sdk = RED4EXT_V1_SDK_VERSION_CURRENT;
 }

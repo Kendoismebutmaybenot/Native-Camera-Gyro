@@ -16,10 +16,14 @@ void port_update(bool allowed,bool aiming,bool foot) {
   ++calls; a=allowed; b=aiming; c=foot;
 }
 void port_close() {}
+void port_inputs_stop() {}
+void port_flick_install() {}
+void port_flick_state(bool,bool,bool) {}
 extern "C" void ncg_config(const char*,size_t) {}
 extern "C" void ncg_calibrate() {}
 extern "C" unsigned char ncg_status(){return 0;}
 extern "C" unsigned char ncg_mode(){return 0;}
+extern "C" bool ncg_touch_recenter(bool){return false;}
 static void check(bool condition, const char* description){
   if(!condition){std::fprintf(stderr,"%s\n",description);std::exit(1);}
 }

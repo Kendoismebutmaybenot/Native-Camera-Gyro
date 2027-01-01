@@ -19,6 +19,26 @@ public enum NCGMotionSpace {
 }
 
 @if(ModuleExists("ModSettingsModule"))
+public enum NCGRecenterButton {
+  Unbound = 0,
+  L3 = 1,
+  R3 = 2,
+  Touchpad = 3,
+  DpadUp = 4,
+  DpadRight = 5,
+  DpadDown = 6,
+  DpadLeft = 7,
+  TouchpadDoubleTap = 8
+}
+
+@if(ModuleExists("ModSettingsModule"))
+public enum NCGSensorBackend {
+  Auto = 0,
+  DirectHID = 1,
+  SDL3 = 2
+}
+
+@if(ModuleExists("ModSettingsModule"))
 public class NativeCameraGyroMenuSettings {
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Enable gyro")
@@ -58,6 +78,30 @@ public class NativeCameraGyroMenuSettings {
   @runtimeProperty("ModSettings.description", "Enable gyro for mounted free-look without aiming.")
   @runtimeProperty("ModSettings.dependency", "activation=Custom")
   public let customVehicleFree: Bool = false;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "Gyro backend")
+  @runtimeProperty("ModSettings.description", "Automatic prefers the direct DualSense/Edge HID backend, then selects an eligible physical SDL3 controller. SDL3 requires gyro and accelerometer access. Automatic ignores a saved numbered slot; choose SDL3 explicitly for a specific controller. A virtual Steam Input/XInput pad may hide sensors.")
+  @runtimeProperty("ModSettings.dependency", "enabled")
+  @runtimeProperty("ModSettings.displayValues.Auto", "Automatic")
+  @runtimeProperty("ModSettings.displayValues.DirectHID", "Direct DualSense HID")
+  @runtimeProperty("ModSettings.displayValues.SDL3", "SDL3")
+  public let backend: NCGSensorBackend = NCGSensorBackend.Auto;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "SDL3 controller slot")
+  @runtimeProperty("ModSettings.description", "0 selects the first eligible physical SDL3 controller automatically. Numbered slots select a specific eligible controller in this session; see the mod log for the list. Saved choices are retained when changing backend.")
+  @runtimeProperty("ModSettings.dependency", "backend=SDL3")
+  @runtimeProperty("ModSettings.min", "0")
+  @runtimeProperty("ModSettings.max", "8")
+  @runtimeProperty("ModSettings.step", "1")
+  public let sdlSlot: Int32 = 0;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "Experimental Steam Deck native HID")
+  @runtimeProperty("ModSettings.description", "Off by default. Opt in only for Steam Deck built-in sensors when SDL3 can access the physical device. SDL may temporarily change trackpad/lizard-mode behaviour; its watchdog re-enables lizard mode when closed. Can conflict with Steam Input. Disable or restart if controls are affected.")
+  @runtimeProperty("ModSettings.dependency", "backend=SDL3")
+  public let steamDeckHid: Bool = false;
 
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Motion space")
@@ -109,9 +153,48 @@ public class NativeCameraGyroMenuSettings {
 
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Pause on touchpad contact")
-  @runtimeProperty("ModSettings.description", "Rest a finger on the touchpad to pause motion without clicking it.")
+  @runtimeProperty("ModSettings.description", "Rest a finger on a touchpad that reports physical contacts to pause motion without clicking it. If the selected controller has no contact sensor, motion is unchanged and the setting is retained.")
   @runtimeProperty("ModSettings.dependency", "enabled")
   public let touchPause: Bool = true;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "Flick Stick")
+  @runtimeProperty("ModSettings.description", "Use both mapped right-stick axes on a supported controller to turn directly toward an angle on foot while gyro is active. Aim vertically using gyro. Missing axes or an unsupported camera leave normal controls unchanged; the setting is retained. Vehicle controls stay normal.")
+  @runtimeProperty("ModSettings.dependency", "enabled")
+  public let flickStick: Bool = false;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "Flick outer threshold")
+  @runtimeProperty("ModSettings.description", "How far the stick must be tilted to begin a flick or sweep. 0.90 is 90% of full deflection.")
+  @runtimeProperty("ModSettings.dependency", "flickStick")
+  @runtimeProperty("ModSettings.min", "0.50")
+  @runtimeProperty("ModSettings.max", "0.95")
+  @runtimeProperty("ModSettings.step", "0.05")
+  public let flickThreshold: Float = 0.90;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "Flick duration (seconds)")
+  @runtimeProperty("ModSettings.description", "Time for the initial angular turn; circular stick sweeps remain continuous.")
+  @runtimeProperty("ModSettings.dependency", "flickStick")
+  @runtimeProperty("ModSettings.min", "0.05")
+  @runtimeProperty("ModSettings.max", "0.25")
+  @runtimeProperty("ModSettings.step", "0.01")
+  public let flickDuration: Float = 0.10;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "Recenter camera button")
+  @runtimeProperty("ModSettings.description", "Smoothly level camera pitch on foot using the selected controller button. Unsupported bindings remain saved but inactive. Physical buttons keep their normal action; touchpad double-tap needs physical contacts, not just a click. Deliberate pitch input interrupts recentering; yaw is unchanged.")
+  @runtimeProperty("ModSettings.dependency", "enabled")
+  @runtimeProperty("ModSettings.displayValues.Unbound", "Unbound")
+  @runtimeProperty("ModSettings.displayValues.L3", "L3")
+  @runtimeProperty("ModSettings.displayValues.R3", "R3")
+  @runtimeProperty("ModSettings.displayValues.Touchpad", "Touchpad click")
+  @runtimeProperty("ModSettings.displayValues.DpadUp", "D-pad Up")
+  @runtimeProperty("ModSettings.displayValues.DpadRight", "D-pad Right")
+  @runtimeProperty("ModSettings.displayValues.DpadDown", "D-pad Down")
+  @runtimeProperty("ModSettings.displayValues.DpadLeft", "D-pad Left")
+  @runtimeProperty("ModSettings.displayValues.TouchpadDoubleTap", "Touchpad double-tap (no click)")
+  public let recenterButton: NCGRecenterButton = NCGRecenterButton.Unbound;
 
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Recalibrate gyro (flip and apply)")
@@ -152,6 +235,22 @@ public class NativeCameraGyroMenuSettings {
       return 4;
     };
     return 3;
+  }
+
+  public func ReadBackend() -> Int32 {
+    let index: Int32 = EnumInt(this.backend);
+    if index < 0 || index > 2 {
+      return 0;
+    };
+    return index;
+  }
+
+  public func ReadRecenter() -> Int32 {
+    let index: Int32 = EnumInt(this.recenterButton);
+    if index < 0 || index > 8 {
+      return 0;
+    };
+    return index;
   }
 
   public func ReadSpace() -> Int32 {

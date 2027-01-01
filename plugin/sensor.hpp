@@ -7,3 +7,5 @@
 void sensor_start();
 void sensor_stop();
 unsigned char sensor_health();
+// Enumerate possible physical DualSense paths only; do not open devices.
+bool sensor_present_hint() noexcept;

@@ -15,6 +15,9 @@ pub(super) enum PadConnection {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub mode: u8,
+    pub backend: u8, // Auto, Direct HID, SDL3
+    pub sdl_slot: u8, // 0 automatic or 1..8
+    pub steam_deck_hid: bool, // explicit experimental opt-in only
     // Bit 0 = foot aiming, 1 = foot not aiming, 2 = vehicle aiming,
     // 3 = vehicle not aiming. Persistent even when another preset is selected.
     pub custom_mask: u8,
@@ -24,13 +27,17 @@ pub struct Settings {
     pub deadzone: f32,
     pub tighten: f32,
     pub touch_pause: bool,
+    pub flick: bool,
+    pub flick_threshold: f32,
+    pub flick_duration: f32,
+    pub recenter_button: u8,
     pub calibration_request: u32,
 }
 type GyroSettings = Settings;
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: 0, custom_mask: 0b0011, space: 0, sensitivity: 2.0, sensitivity_y: 2.0,
-            deadzone: 0., tighten: 1.5, touch_pause: true, calibration_request: 0 }
+        Self { mode: 0, backend: 0, sdl_slot: 0, steam_deck_hid: false, custom_mask: 0b0011, space: 0, sensitivity: 2.0, sensitivity_y: 2.0,
+            deadzone: 0., tighten: 1.5, touch_pause: true, flick: false, flick_threshold: 0.90, flick_duration: 0.1, recenter_button: 0, calibration_request: 0 }
     }
 }
 fn lock<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -57,12 +64,17 @@ pub fn settings() -> Settings { *lock(&SETTINGS) }
 pub fn set_settings(mut value: Settings) {
     let finite = |x: f32, fallback: f32| if x.is_finite() { x.clamp(0.,10.) } else { fallback };
     if value.mode > 4 { value.mode = 0; }
+    if value.backend > 2 { value.backend = 0; }
+    value.sdl_slot = value.sdl_slot.min(8);
     value.custom_mask &= 0xf;
     value.space = value.space.min(5);
     value.sensitivity = (finite(value.sensitivity,2.)*10.).round()/10.;
     value.sensitivity_y = (finite(value.sensitivity_y,2.)*10.).round()/10.;
     value.deadzone = finite(value.deadzone,0.);
     value.tighten = finite(value.tighten,1.5);
+    value.flick_threshold = finite(value.flick_threshold,0.9).clamp(0.5,0.95);
+    value.flick_duration = finite(value.flick_duration,0.1).clamp(0.05,0.25);
+    if value.recenter_button > 8 { value.recenter_button=0; }
     let mut current = lock(&SETTINGS);
     if *current != value {
         let mut motion = lock(&STATE);
@@ -101,6 +113,11 @@ pub(super) fn parse_settings(text: &str) -> Settings {
         let number = |fallback| val.parse::<f32>().ok().filter(|x| x.is_finite())
             .map(|x| x.clamp(0.,10.)).unwrap_or(fallback);
         match key.as_str() {
+            "gyro_backend" => s.backend = match val.as_str() {
+                "direct_hid" => 1, "sdl3" => 2, _ => 0
+            },
+            "gyro_sdl_slot" => s.sdl_slot = val.parse::<i32>().ok().map(|n|n.clamp(0,8) as u8).unwrap_or(0),
+            "gyro_steam_deck_hid" => s.steam_deck_hid = matches!(val.as_str(),"true"|"on"|"1"),
             "gyro_activation" => s.mode = match val.as_str() {
                 "always" => 1, "aiming" => 2, "on_foot" => 3, "custom" => 4, _ => 0
             },
@@ -126,6 +143,13 @@ pub(super) fn parse_settings(text: &str) -> Settings {
             "gyro_deadzone" => s.deadzone = number(0.),
             "gyro_tightening" => s.tighten = number(1.5),
             "gyro_touch_pause" => s.touch_pause = !matches!(val.as_str(), "0" | "false" | "off"),
+            "flick_stick" => s.flick = matches!(val.as_str(), "true" | "on" | "1"),
+            "flick_outer_threshold" => s.flick_threshold = number(0.9).clamp(0.5,0.95),
+            "flick_duration" => s.flick_duration = number(0.1).clamp(0.05,0.25),
+            "recenter_button" => s.recenter_button = match val.as_str() {
+                "l3" => 1, "r3" => 2, "touchpad" => 3, "dpad_up" => 4,
+                "dpad_right" => 5, "dpad_down" => 6, "dpad_left" => 7, "touchpad_double_tap" => 8, _ => 0
+            },
             _ => {}
         }
     }
@@ -469,6 +493,7 @@ mod tests {
             tighten: 0.,
             touch_pause: true,
             calibration_request: 0,
+            ..Settings::default()
         };
         let a = Some(PadConnection::Hid(10));
         let b = Some(PadConnection::Sdl(11));

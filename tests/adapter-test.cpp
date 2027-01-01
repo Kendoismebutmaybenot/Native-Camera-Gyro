@@ -22,10 +22,24 @@ void check(bool val){if(!val){std::fputs("contract failed\n",stderr);std::exit(1
 extern "C" void ncg_config(const char*,size_t);
 extern "C" uint8_t ncg_mode();
 extern "C" uint8_t ncg_activation();
+extern "C" bool ncg_flick_config(float*,float*);
+extern "C" uint8_t ncg_recenter_button();
+extern "C" uint8_t ncg_backend(uint8_t*);
+extern "C" bool ncg_deck_hid();
 void port_update(bool,bool,bool);
 void port_close();
 int main(){
   Camera e;
+  // Each physical binding requires exactly its own advertised capability.
+  // Absence of a touchpad, click or stick must not suppress ordinary input.
+  for(unsigned caps=0;caps<512;++caps) {
+    for(uint8_t binding=0;binding<=9;++binding)
+      check(ncg::recenter_supported(binding,caps)==(binding>=1&&binding<=8&&bool(caps&(1u<<(binding-1)))));
+    check(ncg::flick_supported(caps)==bool(caps&(1u<<8)));
+  }
+  for(unsigned mask=0;mask<128;++mask){
+    check(ncg::flick_owns(mask&1,mask&2,mask&4,mask&8,mask&16,mask&32,mask&64)==(mask==63));
+  }
   for(uint8_t mode=0;mode<5;mode++) for(bool live:{false,true}) for(bool ads:{false,true}) for(bool foot:{false,true}) {
     const bool want=live && ((mode==1)||(mode==2&&ads)||(mode==3&&foot));
     check(ncg::gate(mode,live,ads,foot)==want);
@@ -51,6 +65,27 @@ int main(){
   const char old[]="[controller]\ngyro_activation=on_foot\n";
   ncg_config(old,sizeof(old)-1);
   check(ncg_mode()==3 && (ncg_activation()>>4)==3);
+  uint8_t slot=99; check(ncg_backend(&slot)==0&&slot==0&&!ncg_deck_hid());
+  const char sdl_cfg[]="[controller]\ngyro_activation=on_foot\ngyro_backend=sdl3\ngyro_sdl_slot=3\n";
+  ncg_config(sdl_cfg,sizeof(sdl_cfg)-1);check(ncg_backend(&slot)==2&&slot==3&&!ncg_deck_hid());
+  const char deck_cfg[]="[controller]\ngyro_activation=on_foot\ngyro_backend=sdl3\ngyro_steam_deck_hid=on\n";
+  ncg_config(deck_cfg,sizeof(deck_cfg)-1);check(ncg_deck_hid());
+  const char deck_auto[]="[controller]\ngyro_activation=on_foot\ngyro_backend=auto\ngyro_steam_deck_hid=on\n";
+  ncg_config(deck_auto,sizeof(deck_auto)-1);check(!ncg_deck_hid());
+  ncg_config(old,sizeof(old)-1);check(ncg_backend(&slot)==0&&slot==0);
+  float threshold=0.f,duration=0.f;
+  check(!ncg_flick_config(&threshold,&duration) && threshold==.9f && duration==.1f && ncg_recenter_button()==0);
+  const char new_cfg[]="[controller]\ngyro_activation=always\nflick_stick=on\nflick_outer_threshold=0.85\nflick_duration=0.2\nrecenter_button=dpad_right\n";
+  ncg_config(new_cfg,sizeof(new_cfg)-1);
+  check(ncg_flick_config(&threshold,&duration) && threshold==.85f && duration==.2f && ncg_recenter_button()==5);
+  const char tap_cfg[]="[controller]\ngyro_activation=on_foot\nrecenter_button=touchpad_double_tap\n";
+  ncg_config(tap_cfg,sizeof(tap_cfg)-1);check(ncg_recenter_button()==8);
+  const char off_cfg[]="[controller]\ngyro_activation=off\nflick_stick=on\nrecenter_button=r3\n";
+  ncg_config(off_cfg,sizeof(off_cfg)-1);
+  check(!ncg_flick_config(&threshold,&duration) && ncg_recenter_button()==0);
+  const char invalid_cfg[]="[controller]\ngyro_activation=on_foot\nflick_stick=bogus\nflick_outer_threshold=999\nflick_duration=-2\nrecenter_button=bad\n";
+  ncg_config(invalid_cfg,sizeof(invalid_cfg)-1);
+  check(!ncg_flick_config(&threshold,&duration) && threshold==.95f && duration==.05f && ncg_recenter_button()==0);
   for (int mask=0;mask<32;mask++){
     EngineFrame f; f.in_game=mask&1; f.view_id=(mask&2)?2:0; f.paused=mask&4; f.cursor=mask&8; f.no_camera=mask&16;
     const int old=e.writes; const bool yes=mask==3;
@@ -61,6 +96,11 @@ int main(){
   EngineFrame f;f.view_id=1;f.in_game=true;
   f.zoom_fov=ZoomFov{60,90};
   check(ncg::apply(e,f,{.1f,.2f}));check(std::abs(e.p-6.61595)<.0001);
+  // Flick yaw is an actual angle, independent of gyro's zoom adaptation.
+  check(ncg::apply(e,f,{0,0},float(std::numbers::pi/2)));
+  check(std::abs(e.y-90.)<.0001 && e.p==0);
+  check(ncg::apply(e,f,{.1f,.2f},float(std::numbers::pi/2)));
+  check(std::abs(e.y-93.30797)<.0001 && std::abs(e.p-6.61595)<.0001);
   f.zoom_fov=ZoomFov{0,90};check(ncg::zoom_scale(f)==1.);
   e.upper=3.;check(ncg::apply(e,f,{-.1f,.2f}));check(e.p==3 && e.y<0);
   check(!ncg::apply(e,f,{std::numeric_limits<float>::quiet_NaN(),0.f}));

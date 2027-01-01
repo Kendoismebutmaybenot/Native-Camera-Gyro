@@ -587,7 +587,47 @@ public:
             put(before,selected+kLookPitch,measured_pitch+3.25f);
             if (memcmp(graph,before,sizeof graph)!=0) return false;
         }
+        // Verify recenter writes only base pitch. Leave yaw, live animation
+        // offsets, totals, and camera outputs unchanged in both graph layouts.
         e.look_=reinterpret_cast<uintptr_t>(look);
+        e.kind_=Kind::OnFoot; e.have_active_=true; e.matched_=e.fpp_;
+        // Diagnostic readback observes the already-verified control values,
+        // never changes them, and rejects blocked/mounted/unverified inputs.
+        double diagnostic_pitch=0.,diagnostic_yaw=0.;
+        unsigned char original_body[sizeof body], original_look[sizeof look];
+        memcpy(original_body,body,sizeof body);memcpy(original_look,look,sizeof look);
+        if(!e.diagnostic_angles(diagnostic_pitch,diagnostic_yaw) ||
+            std::abs(diagnostic_pitch-80.)>1.e-4 || std::abs(diagnostic_yaw-30.)>1.e-4 ||
+            memcmp(original_body,body,sizeof body)!=0 || memcmp(original_look,look,sizeof look)!=0)return false;
+        e.cursor_=true;if(e.diagnostic_angles(diagnostic_pitch,diagnostic_yaw))return false;e.cursor_=false;
+        verified_mounted=true;if(e.diagnostic_angles(diagnostic_pitch,diagnostic_yaw))return false;verified_mounted=false;
+        std::string detail;
+        for (auto offset : ncg::look_layout::offsets) {
+            alignas(16) unsigned char graph[0x2000]{},expected[sizeof graph]{},old_body[sizeof body]{};
+            e.look_=reinterpret_cast<uintptr_t>(graph)+offset;
+            for (float p : {-52.5f,48.25f}) {
+                put(graph,offset+kLookPitch,p);
+                put(graph,offset+kLookPitchExtra,2.75f);
+                put(graph,offset+kLookPitchTotal,p+2.75f);
+                put(graph,offset+kLookYaw,11);
+                memcpy(expected,graph,sizeof graph);
+                memcpy(old_body,body,sizeof body);
+                if(e.recenter_support(detail)!=Engine::Recenter::Yes ||
+                   !e.recenter(.5) || !eq(get(graph,offset+kLookPitch),p*.5f)) return false;
+                put(expected,offset+kLookPitch,p*.5f);
+                if(memcmp(expected,graph,sizeof graph)!=0 || memcmp(old_body,body,sizeof body)!=0) return false;
+                if(!e.recenter(1) || !eq(get(graph,offset+kLookPitch),0)) return false;
+                put(expected,offset+kLookPitch,0);
+                if(memcmp(expected,graph,sizeof graph)!=0 || memcmp(old_body,body,sizeof body)!=0) return false;
+            }
+        }
+        e.look_=reinterpret_cast<uintptr_t>(look); put(look,kLookPitch,30.f);
+        e.cursor_=true; if(e.recenter(1) || !eq(get(look,kLookPitch),30)) return false; e.cursor_=false;
+        e.overlay_="fixture"; if(e.recenter(1)) return false; e.overlay_=nullptr;
+        e.sources_ok_=false; if(e.recenter(1))return false; e.sources_ok_=true;
+        e.kind_=Kind::Cinematic; if(e.recenter(1))return false; e.kind_=Kind::OnFoot;
+        e.seated_=true; if(e.recenter(1))return false; e.seated_=false;
+        if(e.recenter(-1) || e.recenter(1.5) || !eq(get(look,kLookPitch),30))return false;
         e.seated_=true;verified_mounted=true;put(look,kLookPitch,0);put(look,kLookYaw,0);
         put(fpp,kFppRecentreSpeed,1);put(fpp,kFppRecentreDelay,3);put(fpp,kFppIdleTime,2);
         if(!e.apply(5,7) || !eq(get(look,kLookPitch),5) || !eq(get(look,kLookYaw),-7) || get(fpp,kFppIdleTime)!=0)return false;
@@ -828,6 +868,53 @@ public:
         return ok;
     }
 
+    Recenter recenter_support(std::string& detail) override {
+        // Only the validated free on-foot look node has a known neutral
+        // pitch. Do not alter seated, mounted, turret, chair or other views.
+        if (kind_ != Kind::OnFoot || verified_mounted || seated_ || chair_ ||
+            other_ || tpp_ || device_) {
+            detail = "recenter is available in on-foot first person only";
+            return Recenter::No;
+        }
+        if (!have_active_ || cursor_ || overlay_ || !sources_ok_ ||
+            !fpp_ || matched_ != fpp_ || !look_) {
+            detail = "on-foot look node or gameplay camera unavailable";
+            return Recenter::NotYet;
+        }
+        float pitch=0,lo=0,hi=0;
+        if (!rd(look_+kLookPitch,pitch) || !rd(fpp_+kFppPitchMin,lo) ||
+            !rd(fpp_+kFppPitchMax,hi) ||
+            !std::isfinite(pitch) || !(lo>=-90 && lo<0 && hi>0 && hi<=90) ||
+            pitch < lo-1 || pitch > hi+1) {
+            detail = "unverified on-foot pitch or limits";
+            return Recenter::NotYet;
+        }
+        detail = "on-foot look pitch neutral (0 degrees)";
+        return Recenter::Yes;
+    }
+
+    bool diagnostic_angles(double& pitch,double& yaw) {
+        std::string detail;
+        if(recenter_support(detail)!=Recenter::Yes || !body_)return false;
+        float q[4],p=0;
+        if(!rd(body_+kBodyOrientation,q)||!rd(look_+kLookPitch,p))return false;
+        const double norm=double(q[0])*q[0]+double(q[1])*q[1]+double(q[2])*q[2]+double(q[3])*q[3];
+        if(!(std::abs(norm-1.)<.01)||!std::isfinite(p))return false;
+        double body_pitch=0;angles(q,body_pitch,yaw);
+        pitch=p;return std::isfinite(yaw)&&std::abs(body_pitch)<1.;
+    }
+
+    bool recenter(double fraction) override {
+        std::string detail;
+        if (!std::isfinite(fraction) || fraction<0 || fraction>1 ||
+            recenter_support(detail)!=Recenter::Yes) return false;
+        float pitch=0;
+        if (!rd(look_+kLookPitch,pitch) || !std::isfinite(pitch)) return false;
+        // Only the writable base pitch is leveled. The engine owns animation
+        // offsets (including recoil), total/output fields, and the body yaw.
+        // Use the same validated writer as gyro with no yaw delta.
+        return fraction==0 || pitch==0 || apply(-double(pitch)*fraction,0);
+    }
     // No angles for the core's stick fallback: the sources written are checked here every frame (resolve_sources),
     // and where they aren't found the fallback runs blind anyway. With angles, the frames right after GyroLib's panel
     // closed (the camera data not updated yet) counted as undone writes and moved the on-foot view to the stick for
@@ -1564,6 +1651,7 @@ bool camera_fixture() { return RedEngine::self_test(); }
 static RedEngine& instance() { static RedEngine e; return e; }
 Engine& engine() { return instance(); }
 uintptr_t camera_identity() {return instance().identity();}
+bool diagnostic_angles(double& pitch,double& yaw){return instance().diagnostic_angles(pitch,yaw);}
 void mounted(bool value) { verified_mounted=value; }
 void reset_scene() { instance()=RedEngine{}; verified_mounted=false; }
 void close() { if (resolver.joinable()) resolver.join(); reset_scene(); }

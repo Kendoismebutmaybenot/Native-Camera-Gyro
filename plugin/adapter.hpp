@@ -13,6 +13,19 @@ constexpr bool gate(uint8_t mode,bool world,bool aim,bool foot,uint8_t custom_ma
     return world && (mode==1 || (mode==2 && aim) || (mode==3 && foot)
         || (mode==4 && (custom_mask & bit)!=0));
 }
+// Only the exact native gameplay CameraX/Y reads are suppressed, never
+// another input path. No camera ownership means ordinary controls.
+constexpr bool flick_owns(bool requested,bool world,bool foot,bool camera,
+    bool fresh_pad,bool hook_available,bool calibrating) {
+    return requested&&world&&foot&&camera&&fresh_pad&&hook_available&&!calibrating;
+}
+// All backends use one capability layout: buttons 0..6, real touch
+// contact 7, mapped right stick 8. A saved binding remains intact when
+// the current physical controller cannot provide it.
+constexpr bool recenter_supported(uint8_t binding,uint32_t caps) {
+    return binding>=1 && binding<=8 && (caps&(1u<<(binding-1)))!=0;
+}
+constexpr bool flick_supported(uint32_t caps) { return (caps&(1u<<8))!=0; }
 inline bool camera_ok(const gyro4all::EngineFrame& f) {
     return f.in_game && f.view_id && !f.paused && !f.cursor && !f.no_camera;
 }
@@ -26,10 +39,10 @@ inline double zoom_scale(const gyro4all::EngineFrame& f) {
     const double ratio=std::tan(a*std::numbers::pi/360)/std::tan(b*std::numbers::pi/360);
     return std::isfinite(ratio) && ratio>=.02 && ratio<=2. ? ratio:1.;
 }
-inline bool apply(gyro4all::Engine& e,const gyro4all::EngineFrame& f,Turn d) {
-    if (!camera_ok(f) || !std::isfinite(d.right) || !std::isfinite(d.up) || (!d.right&&!d.up)) return false;
+inline bool apply(gyro4all::Engine& e,const gyro4all::EngineFrame& f,Turn d,float flick_yaw=0.f) {
+    if (!camera_ok(f) || !std::isfinite(d.right) || !std::isfinite(d.up) || !std::isfinite(flick_yaw) || (!d.right&&!d.up&&!flick_yaw)) return false;
     const double scale=zoom_scale(f)*(180/std::numbers::pi);
-    double yaw=d.right*scale, pitch=d.up*scale;
+    double yaw=d.right*scale + double(flick_yaw)*(180/std::numbers::pi), pitch=d.up*scale;
     e.limit_turn(pitch,yaw);
     return (yaw||pitch) && e.apply(pitch,yaw);
 }

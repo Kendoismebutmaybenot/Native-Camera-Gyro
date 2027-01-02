@@ -10,7 +10,7 @@ local recenterNames={"Unbound","L3","R3","Touchpad click","D-pad Up","D-pad Righ
 local backends={"auto","direct_hid","sdl3"}
 local backendNames={"Automatic","Direct DualSense HID","SDL3"}
 local sdlSlotNames={"Automatic","1","2","3","4","5","6","7","8"}
-local cfg = {mode=4,backend=1,sdlSlot=1,steamDeckHid=false, space=1, sx=2.0, sy=2.0, deadzone=0.0, tighten=1.5, touch=true, footAim=true, footFree=true, vehicleAim=false, vehicleFree=false, flick=false, flickThreshold=0.90, flickDuration=0.10,recenter=1}
+local cfg = {mode=4,backend=1,sdlSlot=1,steamDeckHid=false, space=1, sx=2.5, sy=2.5, ads=1.0, deadzone=0.0, tighten=1.5, touch=true, footAim=true, footFree=true, vehicleAim=false, vehicleFree=false, flick=false, flickThreshold=0.90, flickDuration=0.10,recenter=9}
 local ready, overlay, dirty, error_logged = false, false, false, false
 local status, message = 0, ""
 local nativeMenu, listener, calibrationBaseline, lastNativeConfig = false, nil, nil, nil
@@ -37,8 +37,8 @@ local function releaseListener()
 end
 local function boolText(value) return value and "on" or "off" end
 local function serialize()
-    return string.format("[controller]\ngyro_activation=%s\ngyro_backend=%s\ngyro_sdl_slot=%d\ngyro_steam_deck_hid=%s\ngyro_space=%s\ngyro_sensitivity_x=%.1f\ngyro_sensitivity_y=%.1f\ngyro_deadzone=%.3f\ngyro_tightening=%.3f\ngyro_touch_pause=%s\ngyro_custom_on_foot_aiming=%s\ngyro_custom_on_foot_not_aiming=%s\ngyro_custom_vehicle_aiming=%s\ngyro_custom_vehicle_not_aiming=%s\nflick_stick=%s\nflick_outer_threshold=%.2f\nflick_duration=%.2f\nrecenter_button=%s\n",
-        modes[cfg.mode], backends[cfg.backend], cfg.sdlSlot-1, boolText(cfg.steamDeckHid), spaces[cfg.space], cfg.sx, cfg.sy, cfg.deadzone, cfg.tighten, boolText(cfg.touch),
+    return string.format("[controller]\ngyro_activation=%s\ngyro_backend=%s\ngyro_sdl_slot=%d\ngyro_steam_deck_hid=%s\ngyro_space=%s\ngyro_sensitivity_x=%.1f\ngyro_sensitivity_y=%.1f\ngyro_ads_multiplier=%.1f\ngyro_deadzone=%.3f\ngyro_tightening=%.3f\ngyro_touch_pause=%s\ngyro_custom_on_foot_aiming=%s\ngyro_custom_on_foot_not_aiming=%s\ngyro_custom_vehicle_aiming=%s\ngyro_custom_vehicle_not_aiming=%s\nflick_stick=%s\nflick_outer_threshold=%.2f\nflick_duration=%.2f\nrecenter_button=%s\n",
+        modes[cfg.mode], backends[cfg.backend], cfg.sdlSlot-1, boolText(cfg.steamDeckHid), spaces[cfg.space], cfg.sx, cfg.sy, cfg.ads, cfg.deadzone, cfg.tighten, boolText(cfg.touch),
         boolText(cfg.footAim), boolText(cfg.footFree), boolText(cfg.vehicleAim), boolText(cfg.vehicleFree), boolText(cfg.flick), cfg.flickThreshold, cfg.flickDuration, recenterButtons[cfg.recenter])
 end
 local function readBool(value, fallback)
@@ -55,6 +55,9 @@ local function number(value, fallback, tenth)
     if not n or n ~= n or n == math.huge or n == -math.huge then return fallback end
     n=math.max(0,math.min(10,n))
     return tenth and math.floor(n*10+0.5)/10 or n
+end
+local function adsGain(v)
+    return math.max(0.1, math.min(3.0, number(v,1.0,true)))
 end
 local function flickNumber(value, fallback, min, max)
     local n=tonumber(value)
@@ -78,6 +81,7 @@ local function load()
     cfg.space=enumIndex(spaces,parsed.gyro_space=="laser" and "laser_pointer" or parsed.gyro_space,cfg.space)
     cfg.sx=number(parsed.gyro_sensitivity_x,cfg.sx,true)
     cfg.sy=number(parsed.gyro_sensitivity_y,cfg.sy,true)
+    cfg.ads=adsGain(parsed.gyro_ads_multiplier)
     cfg.deadzone=number(parsed.gyro_deadzone,cfg.deadzone)
     cfg.tighten=number(parsed.gyro_tightening,cfg.tighten)
     if parsed.gyro_touch_pause then cfg.touch=not (parsed.gyro_touch_pause=="off" or parsed.gyro_touch_pause=="false" or parsed.gyro_touch_pause=="0") end
@@ -88,7 +92,7 @@ local function load()
     cfg.flick=readBool(parsed.flick_stick,false)
     cfg.flickThreshold=flickNumber(parsed.flick_outer_threshold,0.90,0.50,0.95)
     cfg.flickDuration=flickNumber(parsed.flick_duration,0.10,0.05,0.25)
-    cfg.recenter=enumIndex(recenterButtons,parsed.recenter_button,1)
+    cfg.recenter=enumIndex(recenterButtons,parsed.recenter_button,parsed.recenter_button and 1 or 9)
 end
 local function apply(save)
     local data=serialize()
@@ -124,8 +128,9 @@ local function refreshNative()
     cfg.steamDeckHid=listener.steamDeckHid==true
     local slot=tonumber(listener.sdlSlot)
     cfg.sdlSlot=slot and slot>=0 and slot<=8 and slot%1==0 and slot+1 or 1
-    cfg.sx=number(listener.sensitivityX,2.0,true)
-    cfg.sy=number(listener.sensitivityY,2.0,true)
+    cfg.sx=number(listener.sensitivityX,2.5,true)
+    cfg.sy=number(listener.sensitivityY,2.5,true)
+    cfg.ads=adsGain(listener.adsMultiplier)
     cfg.deadzone=number(listener.deadzone,0.0)
     cfg.tighten=number(listener.tightening,1.5)
     cfg.touch=listener.touchPause
@@ -333,6 +338,7 @@ registerForEvent("onDraw",function()
             cfg.space=combo("Motion space",cfg.space,spaceNames)
             cfg.sx=changedFloat("Horizontal sensitivity",cfg.sx,true)
             cfg.sy=changedFloat("Vertical sensitivity",cfg.sy,true)
+            cfg.ads=adsGain(changedFloat("ADS sensitivity multiplier",cfg.ads,true))
             cfg.deadzone=changedFloat("Deadzone",cfg.deadzone,false)
             cfg.tighten=changedFloat("Tightening",cfg.tighten,false)
             local capabilities=currentCapabilities()

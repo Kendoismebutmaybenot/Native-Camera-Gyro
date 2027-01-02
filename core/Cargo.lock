@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "night_city_gyro_core"
-version = "0.1.0"
+version = "1.3.0"

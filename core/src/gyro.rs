@@ -24,6 +24,7 @@ pub struct Settings {
     pub space: u8,
     pub sensitivity: f32,
     pub sensitivity_y: f32,
+    pub ads_multiplier: f32,
     pub deadzone: f32,
     pub tighten: f32,
     pub touch_pause: bool,
@@ -36,8 +37,8 @@ pub struct Settings {
 type GyroSettings = Settings;
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: 0, backend: 0, sdl_slot: 0, steam_deck_hid: false, custom_mask: 0b0011, space: 0, sensitivity: 2.0, sensitivity_y: 2.0,
-            deadzone: 0., tighten: 1.5, touch_pause: true, flick: false, flick_threshold: 0.90, flick_duration: 0.1, recenter_button: 0, calibration_request: 0 }
+        Self { mode: 0, backend: 0, sdl_slot: 0, steam_deck_hid: false, custom_mask: 0b0011, space: 0, sensitivity: 2.5, sensitivity_y: 2.5, ads_multiplier: 1.0,
+            deadzone: 0., tighten: 1.5, touch_pause: true, flick: false, flick_threshold: 0.90, flick_duration: 0.1, recenter_button: 8, calibration_request: 0 }
     }
 }
 fn lock<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -61,6 +62,10 @@ fn status(value: u8) {
 }
 pub fn calibration_status() -> u8 { STATUS.load(Ordering::Acquire) }
 pub fn settings() -> Settings { *lock(&SETTINGS) }
+fn ads_gain(value: f32) -> f32 {
+    if !value.is_finite() { return 1.; }
+    (value.clamp(0.1,3.)*10.).round()/10.
+}
 pub fn set_settings(mut value: Settings) {
     let finite = |x: f32, fallback: f32| if x.is_finite() { x.clamp(0.,10.) } else { fallback };
     if value.mode > 4 { value.mode = 0; }
@@ -68,8 +73,9 @@ pub fn set_settings(mut value: Settings) {
     value.sdl_slot = value.sdl_slot.min(8);
     value.custom_mask &= 0xf;
     value.space = value.space.min(5);
-    value.sensitivity = (finite(value.sensitivity,2.)*10.).round()/10.;
-    value.sensitivity_y = (finite(value.sensitivity_y,2.)*10.).round()/10.;
+    value.sensitivity = (finite(value.sensitivity,2.5)*10.).round()/10.;
+    value.sensitivity_y = (finite(value.sensitivity_y,2.5)*10.).round()/10.;
+    value.ads_multiplier = ads_gain(value.ads_multiplier);
     value.deadzone = finite(value.deadzone,0.);
     value.tighten = finite(value.tighten,1.5);
     value.flick_threshold = finite(value.flick_threshold,0.9).clamp(0.5,0.95);
@@ -138,8 +144,9 @@ pub(super) fn parse_settings(text: &str) -> Settings {
             "gyro_space" => s.space = match val.as_str() {
                 "world" => 1, "local_yaw" => 2, "local_roll" => 3, "local_yaw_roll" => 4, "laser" | "laser_pointer" => 5, _ => 0
             },
-            "gyro_sensitivity_x" => s.sensitivity = (number(2.)*10.).round()/10.,
-            "gyro_sensitivity_y" => s.sensitivity_y = (number(2.)*10.).round()/10.,
+            "gyro_sensitivity_x" => s.sensitivity = (number(2.5)*10.).round()/10.,
+            "gyro_sensitivity_y" => s.sensitivity_y = (number(2.5)*10.).round()/10.,
+            "gyro_ads_multiplier" => s.ads_multiplier = ads_gain(number(1.)),
             "gyro_deadzone" => s.deadzone = number(0.),
             "gyro_tightening" => s.tighten = number(1.5),
             "gyro_touch_pause" => s.touch_pause = !matches!(val.as_str(), "0" | "false" | "off"),
@@ -399,8 +406,17 @@ mod tests {
         assert_eq!(value.mode, 3);
         assert_eq!(value.space, 5);
         assert_eq!(value.sensitivity, 2.3);
-        assert_eq!(value.sensitivity_y, 2.0);
+        assert_eq!(value.sensitivity_y, 2.5);
         assert!(!value.touch_pause);
+    }
+
+    #[test]
+    fn release_defaults_and_explicit_legacy_choices() {
+        let fresh=parse_settings("[controller]\ngyro_activation=on_foot");
+        assert_eq!((fresh.sensitivity,fresh.sensitivity_y,fresh.ads_multiplier,fresh.recenter_button),(2.5,2.5,1.,8));
+        assert!(!fresh.flick);
+        let old=parse_settings("[controller]\ngyro_activation=on_foot\ngyro_sensitivity_x=2.0\ngyro_sensitivity_y=1.4\nrecenter_button=unbound");
+        assert_eq!((old.sensitivity,old.sensitivity_y,old.ads_multiplier,old.recenter_button),(2.,1.4,1.,0));
     }
 
     #[test]

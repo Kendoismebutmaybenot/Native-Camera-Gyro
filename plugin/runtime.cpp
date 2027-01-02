@@ -17,6 +17,7 @@
 #include "backend-select.hpp"
 extern "C" unsigned char ncg_activation();
 extern "C" ncg::Turn ncg_turn(bool allow);
+extern "C" float ncg_ads_gain(bool aiming);
 extern "C" void ncg_close();
 extern "C" bool ncg_flick_config(float*,float*);
 extern "C" uint64_t ncg_right_stick(float*,float*);
@@ -334,7 +335,7 @@ void port_update(bool allowed,bool aiming,bool on_foot){
         probe_ok=gyro4all::red::diagnostic_angles(probe_pitch,probe_yaw);
         flick_probe.before(x,y,flick_owns_stick,probe_pitch,probe_yaw,probe_ok);
     }else if(flick_probe.at)flick_probe.finish(now,"release");
-    const auto applied=ncg::apply(e,f,turn,flick_yaw);
+    const auto applied=ncg::apply(e,f,turn,flick_yaw,ncg_ads_gain(aiming));
     if(probe_active){
         double p=0.,y_after=0.;
         const bool after_ok=gyro4all::red::diagnostic_angles(p,y_after);

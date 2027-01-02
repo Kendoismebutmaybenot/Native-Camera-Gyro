@@ -12,7 +12,7 @@ From an extracted copy, in PowerShell:
     cargo test --locked --offline --manifest-path core\Cargo.toml -- --test-threads=1
     python package.py ..\gyro-build ..\gyro-dist
 
-Deploy only Native Camera Gyro 1.2.zip. Native Camera Gyro 1.2 - Source.zip is the matching corresponding source release, not an installable mod. The optional Lua harness requires lupa==2.9 in a separate Python virtual environment and runs with python bridge/test_bridge.py. The optional gyro-build\Release\physical_core.exe test reads one connected stationary DualSense/Edge, calibrates it, then closes the shared read handle. It does not start Cyberpunk.
+Deploy only Native Camera Gyro 1.3.zip. Native Camera Gyro 1.3 - Source.zip is the matching corresponding source release, not an installable mod. The optional Lua harness requires lupa==2.9 in a separate Python virtual environment and runs with python bridge/test_bridge.py. The optional gyro-build\Release\physical_core.exe test reads one connected stationary DualSense/Edge, calibrates it, then closes the shared read handle. It does not start Cyberpunk.
 
 Tests include a synthetic in-process camera and an unsupported-host loader check. They do not attest to in-game rendering, controller output, or vehicle behavior. See README.md for compatibility and usage.
 

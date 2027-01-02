@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3
+
+- Added an ADS sensitivity multiplier (0.1x–3.0x, default 1.0x) in Mod Settings and the CET fallback. Uses the actual weapon-aim state, including supported vehicle aiming when activation allows it. Hip-fire sensitivity, zoom compensation, Flick Stick and the six motion spaces are retained.
+- Made touchpad double-tap recenter easier: relaxed tap timing and finger movement, taps anywhere on the pad, short contact-dropout tolerance. Actual clicks, holds, swipes, multitouch and interrupted gestures remain rejected.
+- Fresh installs default to 2.5 horizontal and vertical gyro sensitivity and touchpad double-tap camera recentering. Existing saved preferences are respected; Flick Stick still defaults off.
+
 ## 1.2
 
 - Added optional Flick Stick: directional flicks, continuous outer-ring sweeping, adjustable outer threshold and flick duration. The verified Cyberpunk 2.51 native on-foot camera masks ordinary right-stick look while Flick Stick is active, preventing double input.

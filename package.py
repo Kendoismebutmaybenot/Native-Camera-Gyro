@@ -5,7 +5,7 @@ from hashlib import sha256
 import sys
 root=Path(__file__).resolve().parent
 build=Path(sys.argv[1]).resolve(); out=Path(sys.argv[2]).resolve();out.mkdir(parents=True,exist_ok=True)
-base="Native Camera Gyro 1.2"
+base="Native Camera Gyro 1.3"
 plug="red4ext/plugins/NativeCameraGyro/"
 dll=build/"Release/NativeCameraGyro.dll"
 def manifest_zip(path, entries):

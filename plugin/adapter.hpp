@@ -39,9 +39,10 @@ inline double zoom_scale(const gyro4all::EngineFrame& f) {
     const double ratio=std::tan(a*std::numbers::pi/360)/std::tan(b*std::numbers::pi/360);
     return std::isfinite(ratio) && ratio>=.02 && ratio<=2. ? ratio:1.;
 }
-inline bool apply(gyro4all::Engine& e,const gyro4all::EngineFrame& f,Turn d,float flick_yaw=0.f) {
+inline bool apply(gyro4all::Engine& e,const gyro4all::EngineFrame& f,Turn d,float flick_yaw=0.f,float ads_gain=1.f) {
     if (!camera_ok(f) || !std::isfinite(d.right) || !std::isfinite(d.up) || !std::isfinite(flick_yaw) || (!d.right&&!d.up&&!flick_yaw)) return false;
-    const double scale=zoom_scale(f)*(180/std::numbers::pi);
+    // Scale only physical gyro; keep the native FOV compensation and fixed flick angles.
+    const double scale=zoom_scale(f)*(180/std::numbers::pi)*ads_gain;
     double yaw=d.right*scale + double(flick_yaw)*(180/std::numbers::pi), pitch=d.up*scale;
     e.limit_turn(pitch,yaw);
     return (yaw||pitch) && e.apply(pitch,yaw);

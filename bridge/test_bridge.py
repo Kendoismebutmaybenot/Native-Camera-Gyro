@@ -56,17 +56,21 @@ with TemporaryDirectory() as d:
     lua.eval("events.onInit")()
     assert "gyro_activation=on_foot\n" in lua.globals().config
     assert "gyro_backend=auto" in lua.globals().config and "gyro_sdl_slot=0" in lua.globals().config and "gyro_steam_deck_hid=off" in lua.globals().config
-    assert "flick_stick=off" in lua.globals().config and "recenter_button=unbound" in lua.globals().config
+    assert "flick_stick=off" in lua.globals().config and "recenter_button=touchpad_double_tap" in lua.globals().config
+    assert "gyro_sensitivity_x=2.5\n" in lua.globals().config and "gyro_sensitivity_y=2.5\n" in lua.globals().config
+    assert "gyro_ads_multiplier=1.0\n" in lua.globals().config
     tick((True,False,True))
     assert "gyro_custom_on_foot_aiming=on" in lua.globals().config
     assert "gyro_custom_on_foot_not_aiming=on" in lua.globals().config
     assert "gyro_custom_vehicle_aiming=off" in lua.globals().config
     assert "gyro_custom_vehicle_not_aiming=off" in lua.globals().config
     # Reload with aiming enabled, quarter-steps and precise one-tenth sensitivity.
-    settings.write_text("[controller]\ngyro_activation=aiming\ngyro_space=laser\ngyro_sensitivity_x=2.34\ngyro_deadzone=0.75\ngyro_tightening=1.25\ngyro_touch_pause=off\n")
+    settings.write_text("[controller]\ngyro_activation=aiming\ngyro_space=laser\ngyro_sensitivity_x=2.34\ngyro_sensitivity_y=2.0\nrecenter_button=unbound\ngyro_deadzone=0.75\ngyro_tightening=1.25\ngyro_touch_pause=off\n")
     lua.eval("events.onInit")()
     assert "gyro_space=laser_pointer" in lua.globals().config
     assert "gyro_sensitivity_x=2.3" in lua.globals().config
+    assert "gyro_sensitivity_y=2.0\n" in lua.globals().config
+    assert "recenter_button=unbound\n" in lua.globals().config
     assert "gyro_deadzone=0.750" in lua.globals().config
     assert "gyro_tightening=1.250" in lua.globals().config
     assert "gyro_touch_pause=off" in lua.globals().config
@@ -110,7 +114,7 @@ with TemporaryDirectory() as d:
     # Exercise the actual overlay settings callback and persistence roundtrip.
     lua.execute("""
     selected={["Gyro activation"]="Always",["Motion space"]="Local yaw + roll"}
-    input={["Horizontal sensitivity"]=4.14,["Deadzone"]=0.75,["Tightening"]=1.25}
+    input={["Horizontal sensitivity"]=4.14,["ADS sensitivity multiplier"]=0.54,["Deadzone"]=0.75,["Tightening"]=1.25}
     buttons={["Apply and save"]=true}
     ImGui={Begin=function()return true end,End=function()end,TextWrapped=function()end,
       BeginCombo=function(label,name)combo=label;return selected[label]~=nil end,
@@ -127,6 +131,7 @@ with TemporaryDirectory() as d:
     lua.eval("events.onDraw")()
     saved=settings.read_text()
     assert "gyro_activation=always" in saved and "gyro_space=local_yaw_roll" in saved
+    assert "gyro_ads_multiplier=0.5\n" in saved
     assert "gyro_sensitivity_x=4.1" in saved and "gyro_deadzone=0.750" in saved
     assert "gyro_tightening=1.250" in saved and "gyro_touch_pause=off" in saved
     lua.execute('selected={}; input={}; buttons={["Recalibrate gyro"]=true}; ImGui.Checkbox=function(l,v)return v,false end')
@@ -160,6 +165,7 @@ with TemporaryDirectory() as d:
     tick((False,False,False)) # no player
     lua.eval("events.onInit")()
     assert "gyro_activation=always" in lua.globals().config
+    assert "gyro_ads_multiplier=0.5\n" in lua.globals().config
     assert "gyro_sensitivity_x=4.1" in lua.globals().config
     assert "gyro_custom_vehicle_aiming=on" in lua.globals().config
     # Explicit SDL settings remain editable even with no controller, and
@@ -209,6 +215,9 @@ with TemporaryDirectory() as d:
     lua.eval("events.onOverlayClose")()
     menu=Path(__file__).resolve().parent/"mod"/"r6"/"scripts"/"NativeCameraGyro"/"Settings.reds"
     script=menu.read_text(encoding="utf-8")
+    assert "public let adsMultiplier: Float = 1.0;" in script
+    assert "public let sensitivityX: Float = 2.5;" in script and "public let sensitivityY: Float = 2.5;" in script
+    assert "public let recenterButton: NCGRecenterButton = NCGRecenterButton.TouchpadDoubleTap;" in script
     assert "OnFoot = 0" in script and "Always = 1" in script and "Aiming = 2" in script
     assert "public let enabled: Bool = true;" in script
     assert "public let activation: NCGAimMode = NCGAimMode.OnFoot;" in script
@@ -221,7 +230,7 @@ with TemporaryDirectory() as d:
     # only accepted values, whose updates occur after Apply. No legacy INI is read.
     lua.execute("""
     nativeMod=true; modReady=false; unbound=0
-    native={enabled=false,activity=1,space=0,sensitivityX=2.0,sensitivityY=2.0,deadzone=0,tightening=1.5,touchPause=true,calibration=true,customFootAim=true,customFootFree=true,customVehicleAim=false,customVehicleFree=false,flickStick=false,flickThreshold=0.9,flickDuration=0.1,recenterButton=0,backend=0,sdlSlot=0,steamDeckHid=false}
+    native={enabled=false,activity=1,space=0,sensitivityX=2.5,sensitivityY=2.5,adsMultiplier=1.0,deadzone=0,tightening=1.5,touchPause=true,calibration=true,customFootAim=true,customFootFree=true,customVehicleAim=false,customVehicleFree=false,flickStick=false,flickThreshold=0.9,flickDuration=0.1,recenterButton=8,backend=0,sdlSlot=0,steamDeckHid=false}
     function native:Bind() return modReady end
     function native:Unbind() unbound=unbound+1 end
     function native:ReadActivation() return self.enabled and self.activity or 0 end
@@ -251,6 +260,15 @@ with TemporaryDirectory() as d:
     legacy=settings.read_bytes()
     cfg=lua.globals().native
     cfg.enabled=True
+    lua.eval("events.onUpdate")(0.2)
+    assert all(v+"\n" in lua.globals().config for v in ("gyro_sensitivity_x=2.5","gyro_sensitivity_y=2.5","recenter_button=touchpad_double_tap","gyro_ads_multiplier=1.0"))
+    cfg.sensitivityX=2.0; cfg.sensitivityY=2.0; cfg.recenterButton=0
+    lua.eval("events.onUpdate")(0.2)
+    assert all(v+"\n" in lua.globals().config for v in ("gyro_sensitivity_x=2.0","gyro_sensitivity_y=2.0","recenter_button=unbound"))
+    for v, expected in [(0.5,"0.5"),(1.64,"1.6"),(999,"3.0"),(0,"0.1"),(1.0,"1.0")]:
+        cfg.adsMultiplier=v
+        lua.eval("events.onUpdate")(0.2)
+        assert "gyro_ads_multiplier="+expected+"\n" in lua.globals().config
     for activation,name in [(1,"always"),(2,"aiming"),(3,"on_foot")]:
         cfg.activity=activation
         for sp,n in enumerate(["player","world","local_yaw","local_roll","local_yaw_roll","laser_pointer"]):
@@ -290,7 +308,7 @@ with TemporaryDirectory() as d:
     current=lua.globals().config
     assert "gyro_sensitivity_x=4.1" in current and "gyro_sensitivity_y=1.8" in current
     assert "gyro_deadzone=0.750" in current and "gyro_tightening=1.250" in current and "gyro_touch_pause=off" in current
-    # Native menu migration keeps flick and recenter off by default; configure
+    # Native menu preserves chosen flick and recenter settings; configure
     # both; native gate independently constrains Flick Stick to on-foot cameras.
     cfg.flickStick=True; cfg.flickThreshold=0.84; cfg.flickDuration=0.15; cfg.recenterButton=6
     lua.globals().state.vehicle=0;lua.globals().state.mounted=False

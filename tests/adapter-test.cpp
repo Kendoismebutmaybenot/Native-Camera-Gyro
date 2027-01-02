@@ -21,6 +21,7 @@ struct Camera final : Engine {
 void check(bool val){if(!val){std::fputs("contract failed\n",stderr);std::exit(1);}}
 extern "C" void ncg_config(const char*,size_t);
 extern "C" uint8_t ncg_mode();
+extern "C" float ncg_ads_gain(bool);
 extern "C" uint8_t ncg_activation();
 extern "C" bool ncg_flick_config(float*,float*);
 extern "C" uint8_t ncg_recenter_button();
@@ -74,7 +75,9 @@ int main(){
   ncg_config(deck_auto,sizeof(deck_auto)-1);check(!ncg_deck_hid());
   ncg_config(old,sizeof(old)-1);check(ncg_backend(&slot)==0&&slot==0);
   float threshold=0.f,duration=0.f;
-  check(!ncg_flick_config(&threshold,&duration) && threshold==.9f && duration==.1f && ncg_recenter_button()==0);
+  check(!ncg_flick_config(&threshold,&duration) && threshold==.9f && duration==.1f && ncg_recenter_button()==8);
+  const char unbound_cfg[]="[controller]\ngyro_activation=on_foot\nrecenter_button=unbound\n";
+  ncg_config(unbound_cfg,sizeof(unbound_cfg)-1);check(ncg_recenter_button()==0);
   const char new_cfg[]="[controller]\ngyro_activation=always\nflick_stick=on\nflick_outer_threshold=0.85\nflick_duration=0.2\nrecenter_button=dpad_right\n";
   ncg_config(new_cfg,sizeof(new_cfg)-1);
   check(ncg_flick_config(&threshold,&duration) && threshold==.85f && duration==.2f && ncg_recenter_button()==5);
@@ -96,6 +99,23 @@ int main(){
   EngineFrame f;f.view_id=1;f.in_game=true;
   f.zoom_fov=ZoomFov{60,90};
   check(ncg::apply(e,f,{.1f,.2f}));check(std::abs(e.p-6.61595)<.0001);
+  // Feed the installed INI parser and both actual weapon states through the camera writer.
+  for(const auto& [raw,gain]: {std::pair<const char*,float>{"",1.f},{"0.5",.5f},{"1.0",1.f},{"1.7",1.7f},
+                              {"0.54",.5f},{"999",3.f},{"-1",.1f},{"NaN",1.f},{"bad",1.f}}) {
+    std::string settings="[controller]\ngyro_activation=always\n";
+    if(*raw) settings+=std::string("gyro_ads_multiplier=")+raw+"\n";
+    ncg_config(settings.data(),settings.size());
+    for(bool aim:{false,true}) {
+      const float actual=ncg_ads_gain(aim); check(actual==(aim?gain:1.f));
+      const float flick=float(std::numbers::pi/2);
+      check(ncg::apply(e,f,{.1f,.2f},flick)); double old_y=e.y,old_p=e.p;
+      check(ncg::apply(e,f,{.1f,.2f},flick,actual));
+      const double fixed_yaw=double(flick)*180/std::numbers::pi;
+      check(std::abs((e.y-fixed_yaw)-(old_y-fixed_yaw)*actual)<1e-8 &&
+            std::abs(e.p-old_p*actual)<1e-8);
+      if(actual==1.f) check(e.p==old_p&&e.y==old_y);
+    }
+  }
   // Flick yaw is an actual angle, independent of gyro's zoom adaptation.
   check(ncg::apply(e,f,{0,0},float(std::numbers::pi/2)));
   check(std::abs(e.y-90.)<.0001 && e.p==0);

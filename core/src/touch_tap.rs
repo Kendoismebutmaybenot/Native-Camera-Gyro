@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Conservative two-tap recognizer; reports only a gesture, never injects buttons.
+//! Debounced two-tap recognizer; reports only a gesture, never injects buttons.
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,17 +22,35 @@ impl Touch {
         Self::One(Contact{id:p[0]&127,x,y})
     }
 }
-const MAX_REPORT_GAP:Duration=Duration::from_millis(50);
+// The gesture accepts quick natural fingertip taps at different pad positions.
+// Durations and movement within each tap matter, not where it lands on the pad.
+// A brief contact dropout must not turn one press/hold into two taps. Preserve
+// its original duration and movement bound until a clean release is observed.
+const MAX_REPORT_GAP:Duration=Duration::from_millis(75);
+const MIN_TAP:Duration=Duration::from_millis(6);
+const MAX_TAP:Duration=Duration::from_millis(280);
+const RELEASE_SETTLE:Duration=Duration::from_millis(10);
+const MAX_INTERVAL:Duration=Duration::from_millis(450);
+const TAP_RADIUS:i32=120;
 fn nearby(a:Contact,b:Contact, radius:i32)->bool {
     let dx=i32::from(a.x)-i32::from(b.x);let dy=i32::from(a.y)-i32::from(b.y);
     dx*dx+dy*dy<=radius*radius
 }
+#[derive(Clone, Copy, Debug)]
+struct Press { started:Instant, origin:Contact, second:bool }
+impl Press {
+    fn valid_duration(self, released:Instant)->bool {
+        (MIN_TAP..=MAX_TAP).contains(&released.duration_since(self.started))
+    }
+}
 #[derive(Clone, Copy, Debug, Default)]
 enum Phase {
-    #[default] Disarmed,
+    #[default]
+    Disarmed,
     Idle,
-    Down{started:Instant, origin:Contact, second:bool},
-    Between{released:Instant, origin:Contact},
+    Down(Press),
+    Releasing{press:Press,released:Instant},
+    Between{released:Instant},
 }
 #[derive(Default)]
 pub(super) struct DoubleTap { phase:Phase, last:Option<Instant> }
@@ -47,32 +65,50 @@ impl DoubleTap {
         }
         self.last=Some(at);
         use Phase::*;
+        // Never treat an actual click or two simultaneous fingers as taps.
         if touch==Touch::Invalid {self.phase=Disarmed;return false}
+        let down=|origin,second|Down(Press{started:at,origin,second});
         self.phase=match (self.phase,touch) {
             (Disarmed,Touch::Neutral)=>Idle,
             (Disarmed,_)=>Disarmed,
             (Idle,Touch::Neutral)=>Idle,
-            (Idle,Touch::One(origin))=>Down{started:at,origin,second:false},
-            (Down{started,origin,second},Touch::One(p))=>{
-                if p.id==origin.id && nearby(p,origin,40) && at.duration_since(started)<=Duration::from_millis(180) {
-                    Down{started,origin,second}
+            (Idle,Touch::One(origin))=>down(origin,false),
+            (Down(press),Touch::One(p))=>{
+                if p.id==press.origin.id && nearby(p,press.origin,TAP_RADIUS) && at.duration_since(press.started)<=MAX_TAP {
+                    Down(press)
                 } else {Disarmed}
             }
-            (Down{started,origin,second},Touch::Neutral)=>{
-                let ms=at.duration_since(started);
-                if ms<Duration::from_millis(20) || ms>Duration::from_millis(180) {Idle}
-                else if second {self.phase=Idle;return true}
-                else {Between{released:at,origin}}
+            (Down(press),Touch::Neutral)=>{
+                if at.duration_since(press.started)>MAX_TAP {Idle}
+                else {Releasing{press,released:at}}
             }
-            (Between{released,origin},Touch::Neutral)=>{
-                if at.duration_since(released)>Duration::from_millis(300) {Idle}
-                else {Between{released,origin}}
+            (Releasing{press,released},Touch::Neutral)=>{
+                if at.duration_since(released)<RELEASE_SETTLE {Releasing{press,released}}
+                else if !press.valid_duration(released) {Idle}
+                else if press.second {self.phase=Idle;return true}
+                else {Between{released}}
             }
-            (Between{released,origin},Touch::One(p))=>{
+            (Releasing{mut press,released},Touch::One(p))=>{
                 let gap=at.duration_since(released);
-                if gap<Duration::from_millis(25) {Disarmed}
-                else {Down{started:at,origin:p,second:gap<=Duration::from_millis(300)&&nearby(origin,p,100)}}
+                if gap<RELEASE_SETTLE {
+                    // Merge a short neutral glitch, even if firmware reassigned
+                    // the contact ID. Keep the original origin and press start.
+                    if nearby(press.origin,p,TAP_RADIUS)&&at.duration_since(press.started)<=MAX_TAP {
+                        press.origin.id=p.id;
+                        Down(press)
+                    } else {Disarmed}
+                } else {
+                    // Polling can miss intermediate neutral samples; a fresh
+                    // down following a long-enough neutral interval confirms
+                    // the first release too. Do not launch recenter while down.
+                    down(p,!press.second&&press.valid_duration(released)&&gap<=MAX_INTERVAL)
+                }
             }
+            (Between{released},Touch::Neutral)=>{
+                if at.duration_since(released)>MAX_INTERVAL {Idle}
+                else {Between{released}}
+            }
+            (Between{released},Touch::One(p))=>down(p,at.duration_since(released)<=MAX_INTERVAL),
             (_,Touch::Invalid)=>Disarmed,
         };
         false
@@ -87,24 +123,47 @@ mod tests {
         let t=Instant::now();let mut d=DoubleTap::default();
         events.iter().filter(|(ms,touch)|d.update(t+Duration::from_millis(*ms),*touch)).count()
     }
-    #[test] fn valid_two_taps_fire_on_second_release_only(){
-        let a=p(5,500,600);let b=p(6,501,599);let n=Touch::Neutral;
-        assert_eq!(run(&[(0,n),(10,a),(40,a),(60,n),(90,n),(110,b),(140,b),(160,n),(170,n)]),1);
-        assert_eq!(run(&[(0,n),(10,a),(40,a),(60,n),(90,n),(110,b),(140,b)]),0);
+    #[test] fn valid_two_taps_fire_on_second_stable_release_only(){
+        let a=p(5,500,600);let b=p(6,1300,400);let n=Touch::Neutral;
+        assert_eq!(run(&[(0,n),(10,a),(40,a),(60,n),(90,n),(110,b),(140,b),(160,n),(169,n)]),0);
+        assert_eq!(run(&[(0,n),(10,a),(40,a),(60,n),(90,n),(110,b),(140,b),(160,n),(170,n),(200,n)]),1);
+        // Quick taps and a short gap, including no intervening neutral packet
+        // before the second touch. Different locations are intentionally accepted.
+        assert_eq!(run(&[(0,n),(10,a),(18,n),(30,b),(40,n),(50,n)]),1);
+        // Leisurely taps, mild natural finger travel, and a long but intentional
+        // two-tap interval across irregular 30/60 Hz polling.
+        let mut events=vec![(0,n),(33,a)];
+        for ms in [66,99,132,165,198,231,264] {events.push((ms,p(5,590,650)))}
+        for ms in [297,340,405,468,530,595,662,704] {events.push((ms,n))}
+        events.extend([(715,b),(748,p(6,1250,435)),(781,p(6,1260,460)),(814,n),(847,n)]);
+        assert_eq!(run(&events),1);
+        // A brief neutral glitch with a changed ID inside the first or second
+        // tap must be merged, and cannot prematurely produce a recenter.
+        let trace=[(0,n),(10,a),(40,n),(45,p(7,540,600)),(65,n),(100,b),
+                   (125,n),(130,p(8,1275,420)),(155,n),(165,n),(180,n)];
+        assert_eq!(run(&trace),1);
+        assert_eq!(run(&trace[..9]),0);
+        assert_eq!(run(&[(0,n),(10,a),(50,n),(55,p(7,540,600)),(90,n),(100,n),(110,n)]),0);
     }
     #[test] fn invalid_taps_never_recenter(){
-        let a=p(5,500,600);let b=p(6,501,599);let n=Touch::Neutral;
-        for first in [Touch::Invalid,p(9,500,600),p(5,550,600)]{
-            assert_eq!(run(&[(0,n),(10,a),(30,first),(60,n),(110,b),(140,b),(160,n)]),0);
+        let a=p(5,500,600);let b=p(6,1400,400);let n=Touch::Neutral;
+        // Actual click, simultaneous/replaced contact, and swiping outside the
+        // travel radius disarm even if the finger returns to the start.
+        for first in [Touch::Invalid,p(9,500,600),p(5,630,600)]{
+            assert_eq!(run(&[(0,n),(10,a),(30,first),(40,a),(60,n),(80,n),(110,b),(140,b),(160,n),(180,n)]),0);
         }
-        assert_eq!(run(&[(0,a),(40,a),(60,n),(110,b),(140,b),(160,n)]),0);
-        assert_eq!(run(&[(0,n),(10,a),(15,n),(50,b),(80,b),(100,n)]),0);
-        assert_eq!(run(&[(0,n),(10,a),(60,a),(110,a),(160,a),(200,n),(250,b),(280,b),(300,n)]),0);
-        assert_eq!(run(&[(0,n),(10,a),(60,n),(70,b),(100,n),(150,n)]),0);
-        assert_eq!(run(&[(0,n),(10,a),(60,n),(120,Touch::Invalid),(140,b),(160,n)]),0);
-        assert_eq!(run(&[(0,n),(10,a),(60,n),(200,b),(230,b),(260,n)]),0);
-        assert_eq!(run(&[(0,n),(10,a),(60,n),(95,p(6,700,600)),(145,n)]),0);
-        assert_eq!(run(&[(0,n),(10,a),(60,n),(85,n),(135,n),(185,n),(235,n),(285,n),(335,n),(385,b),(435,n)]),0);
+        assert_eq!(run(&[(0,a),(40,a),(60,n),(110,b),(140,b),(160,n),(180,n)]),0);
+        assert_eq!(run(&[(0,n),(10,a),(12,n),(50,b),(80,b),(100,n),(120,n)]),0);
+        // Even brief dropouts cannot turn a continuous hold into two taps.
+        assert_eq!(run(&[(0,n),(10,a),(60,a),(110,a),(160,a),(210,n),(215,a),
+                         (265,a),(315,a),(335,n),(355,n),(385,b),(425,b),(455,n),(475,n)]),0);
+        assert_eq!(run(&[(0,n),(10,a),(60,n),(80,n),(110,b),(130,Touch::Invalid),(160,n),(180,n)]),0);
+        // Bounce/click during second release confirmation cancels it.
+        assert_eq!(run(&[(0,n),(10,a),(60,n),(100,b),(140,n),(145,Touch::Invalid),(160,n),(180,n)]),0);
+        assert_eq!(run(&[(0,n),(10,a),(60,n),(200,b),(230,b),(260,n),(280,n)]),0);
+        // A report gap or a pause between touches expires the first tap.
+        assert_eq!(run(&[(0,n),(10,a),(60,n),(85,n),(150,n),(215,n),(280,n),(345,n),
+                         (410,n),(475,n),(525,b),(550,n),(570,n)]),0);
     }
     #[test] fn wire_decode_checks_click_multitouch_and_bounds(){
         let idle=[128,255,255,255];let contact=[17,0x34,0x52,0x12]; // x=0x234 y=0x125

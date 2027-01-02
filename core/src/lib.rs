@@ -70,6 +70,10 @@ pub unsafe extern "C" fn ncg_flick_config(threshold:*mut f32,duration:*mut f32)-
     cfg.mode!=0 && cfg.flick
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn ncg_ads_gain(aiming:bool)->f32 {
+    if aiming { gyro::settings().ads_multiplier } else { 1. }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn ncg_recenter_button()->u8 {
     let cfg=gyro::settings();
     if cfg.mode==0 {0} else {cfg.recenter_button}
@@ -293,8 +297,8 @@ mod abi_tests{
     assert!(!event(&mut s,70,1,true,touch));
     assert!(!event(&mut s,100,2,true,touch));
     assert!(!event(&mut s,130,2,true,touch));
-    assert!(event(&mut s,150,1,true,touch));
-    assert!(!event(&mut s,160,1,true,touch)); // consume exactly once
+    assert!(!event(&mut s,150,1,true,touch));
+    assert!(event(&mut s,160,1,true,touch)); // consume exactly once
     assert!(!event(&mut s,170,2,true,touch));
     assert!(!event(&mut s,200,1,true,touch));
     assert!(!event(&mut s,230,2,false,touch)); // close gate mid gesture
@@ -338,8 +342,9 @@ mod abi_tests{
         assert!(!report(&mut s,80,false,false,true));
         assert!(!report(&mut s,100,true,false,true));
         assert!(!report(&mut s,120,true,false,true));
-        assert!(report(&mut s,140,false,false,true));
-        assert!(!s.touch_tick(epoch+Duration::from_millis(141),true));
+        assert!(!report(&mut s,140,false,false,true));
+        assert!(report(&mut s,150,false,false,true));
+        assert!(!s.touch_tick(epoch+Duration::from_millis(151),true));
         // A context transition invalidates both taps and any queued result.
         assert!(!report(&mut s,160,true,false,true));
         assert!(!report(&mut s,180,false,false,true));
@@ -352,11 +357,58 @@ mod abi_tests{
         assert!(!report(&mut s,360,false,false,true));
         assert!(!report(&mut s,390,true,false,true));
         assert!(!report(&mut s,420,false,false,true));
-        assert!(!report(&mut s,500,true,false,true)); // report gap
+        assert!(!report(&mut s,510,true,false,true)); // report gap
         assert!(!report(&mut s,530,false,false,true));
         // No gesture may reappear after controller loss.
         s=Source::default();
         assert!(!s.touch_tick(epoch+Duration::from_millis(531),true));
+    }
+ }
+ #[test] fn natural_double_taps_on_all_contact_transports() {
+    for transport in [0,1,2] { // USB, Bluetooth and SDL touch snapshots
+        let epoch=Instant::now();
+        let mut src=Source{id:1,sdl:transport==2,..Source::default()};
+        let event=|s:&mut Source,ms:u64,p:Option<(u8,u16,u16)>,click:bool,gate:bool| {
+            let at=epoch+Duration::from_millis(ms);
+            if transport==2 {
+                let (id,x,y)=p.unwrap_or((0,0,0));
+                s.sdl_controls.update(at,0,0.,0.,if click {4}else{0},sdl_controls::CONTACT|4,
+                    if p.is_some(){2}else{1},id,x as f32/1919.,y as f32/1079.);
+            }else{
+                let bt=transport==1;
+                let base=if bt {2}else{1};
+                let mut r=vec![0u8;if bt {78}else{64}];r[0]=if bt {0x31}else{1};
+                r[base+27..base+31].copy_from_slice(&((ms*3000+12000) as u32).to_le_bytes());
+                let payload=if let Some((id,x,y))=p {
+                    [id,x as u8,((x>>8) as u8)|((y as u8)<<4),(y>>4) as u8]
+                } else {[128,0,0,0]};
+                r[base+32..base+36].copy_from_slice(&payload);
+                r[base+36]=128;
+                if click {r[base+9]=2;}
+                s.latest.update(at,parse_report(&r,bt));
+                // Gesture leniency never changes the raw touch-pause state.
+                assert_eq!(s.latest.sample(at,&s.calibration).unwrap().3,p.is_some());
+            }
+            s.touch_update(at);
+            s.touch_tick(at,gate)
+        };
+        let n=None; let a=Some((3,500,400)); let b=Some((6,1400,850));
+        let mut hits=0;
+        for (ms,p) in [(0,n),(16,n),(32,a),(48,Some((3,550,460))),(64,n),
+            (69,Some((4,530,430))),(96,n),(112,n),(164,n),(216,n),(268,n),
+            (320,n),(372,b),(424,Some((6,1320,900))),(476,b),(518,n),(535,n),(560,n)] {
+            let hit=event(&mut src,ms,p,false,true);
+            assert_eq!(hit,ms==535,"transport {transport}, sample {ms}");
+            hits+=u32::from(hit);
+        }
+        assert_eq!(hits,1);
+        // The same two taps interrupted before stable release must not fire.
+        for (ms,p,click,gate) in [(590,a,false,true),(620,n,false,true),(650,b,false,true),
+            (680,n,false,true),(685,n,false,false),(699,n,false,true),(720,n,false,true),
+            (740,a,false,true),(760,n,false,true),(790,b,true,true),(820,n,false,true),
+            (850,n,false,true)] {
+            assert!(!event(&mut src,ms,p,click,gate),"transport {transport}, sample {ms}");
+        }
     }
  }
  #[test] fn tested_public_input_output_route() {

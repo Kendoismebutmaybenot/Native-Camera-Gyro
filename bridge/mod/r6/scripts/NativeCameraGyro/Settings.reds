@@ -122,7 +122,7 @@ public class NativeCameraGyroMenuSettings {
   @runtimeProperty("ModSettings.min", "0.0")
   @runtimeProperty("ModSettings.max", "10.0")
   @runtimeProperty("ModSettings.step", "0.1")
-  public let sensitivityX: Float = 2.0;
+  public let sensitivityX: Float = 2.5;
 
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Vertical sensitivity")
@@ -131,7 +131,16 @@ public class NativeCameraGyroMenuSettings {
   @runtimeProperty("ModSettings.min", "0.0")
   @runtimeProperty("ModSettings.max", "10.0")
   @runtimeProperty("ModSettings.step", "0.1")
-  public let sensitivityY: Float = 2.0;
+  public let sensitivityY: Float = 2.5;
+
+  @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
+  @runtimeProperty("ModSettings.displayName", "ADS sensitivity multiplier")
+  @runtimeProperty("ModSettings.description", "Scales horizontal and vertical gyro only while aiming a weapon, including in vehicles when allowed. 1.0 keeps your usual sensitivity and zoom response.")
+  @runtimeProperty("ModSettings.dependency", "enabled")
+  @runtimeProperty("ModSettings.min", "0.1")
+  @runtimeProperty("ModSettings.max", "3.0")
+  @runtimeProperty("ModSettings.step", "0.1")
+  public let adsMultiplier: Float = 1.0;
 
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Deadzone")
@@ -194,7 +203,7 @@ public class NativeCameraGyroMenuSettings {
   @runtimeProperty("ModSettings.displayValues.DpadDown", "D-pad Down")
   @runtimeProperty("ModSettings.displayValues.DpadLeft", "D-pad Left")
   @runtimeProperty("ModSettings.displayValues.TouchpadDoubleTap", "Touchpad double-tap (no click)")
-  public let recenterButton: NCGRecenterButton = NCGRecenterButton.Unbound;
+  public let recenterButton: NCGRecenterButton = NCGRecenterButton.TouchpadDoubleTap;
 
   @runtimeProperty("ModSettings.mod", "Native Camera Gyro")
   @runtimeProperty("ModSettings.displayName", "Recalibrate gyro (flip and apply)")
